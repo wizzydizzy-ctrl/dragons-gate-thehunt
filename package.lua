@@ -116,6 +116,28 @@ end
 engine = makeEngine({ name = name, data = data, claim = claim, loadSettings = loadSettings })
 for field in pairs(savedFields) do defaults[field] = engine[field] end
 
+local function character()
+    local char = gmcp and gmcp.Char or {}
+    local status, vitals = char.Status or {}, char.Vitals or {}
+    return status.name, tonumber(vitals.hp)
+end
+
+function package.pauseForUpdate()
+    local player = character()
+    local recovery = engine.recoveryState()
+    engine.stop("Paused to apply the update.")
+    return { player = player, recovery = recovery }
+end
+
+function package.resumeAfterUpdate(session)
+    local player, hp = character()
+    if not player or player ~= session.player or not hp or hp <= 0 then
+        return package.say("The character changed or cannot continue. Use " .. command .. " start when ready.")
+    end
+    engine.resume(session.recovery)
+    if package.isRunning() then package.say("Resumed after the update.") end
+end
+
 local hash
 local digest = { hex = function(data)
     hash = hash or makeDigest()

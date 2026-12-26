@@ -2725,7 +2725,7 @@ local function tick()
     end
 end
 
-function hunt.start(allMobs, readyAt, grindTurning)
+function hunt.start(allMobs, readyAt, grindTurning, previous)
     local anyArea = allMobs == true
     local data, name = vitals()
     if type(name) ~= "string" or not name:match("^[A-Za-z][A-Za-z'%-]*$") then
@@ -2792,14 +2792,45 @@ function hunt.start(allMobs, readyAt, grindTurning)
     hunt.runeBlockedUntil = {}
     hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lookAfter = readyAt or 0, 0, 0, 0
     updateRoundtime(data.roundtime)
+    if previous then
+        hunt.walk, hunt.lastDirection = previous.walk, previous.lastDirection
+        hunt.shareAll, hunt.namedHealer = previous.shareAll, previous.namedHealer
+        if previous.room == hunt.room then hunt.sharedRoom = previous.sharedRoom end
+        hunt.party = previous.party
+        hunt.righteousGlobe = previous.righteousGlobe
+        hunt.fatigueFallback, hunt.weaponKeyword = previous.fatigueFallback, previous.weaponKeyword
+        hunt.recovering, hunt.recoveringFatigue = previous.recovering, previous.recoveringFatigue
+    end
     if grindTurning then
         local mode = hunt.grindAttackEnabled and "Turn undead, then attack with wset." or "Attacking off."
         message("GrindTurning started. " .. mode .. " Type grindturning stop to stop.")
     else
-        message(huntAreaStatus() .. " Random walking off. Type thehunt stop to stop.")
+        message(huntAreaStatus() .. (hunt.walk and " Random walking on." or " Random walking off.")
+            .. " Type thehunt stop to stop.")
     end
     hunt.timer = tempTimer(0.25, tick, true)
     tick()
+end
+
+function hunt.recoveryState()
+    if not hunt.running then return end
+    return {
+        room = hunt.room, allMobs = hunt.allMobs, grindTurning = hunt.grindTurning,
+        readyAt = math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt),
+        walk = hunt.walk, lastDirection = hunt.lastDirection, shareAll = hunt.shareAll,
+        sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
+        righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
+        weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering,
+        recoveringFatigue = hunt.recoveringFatigue,
+    }
+end
+
+function hunt.resume(previous)
+    if previous then
+        hunt.start(previous.allMobs, previous.readyAt, previous.grindTurning, previous)
+    else
+        hunt.start(true, nil, packaged and packaged.name == "GrindTurning")
+    end
 end
 
 local function turnStatus()

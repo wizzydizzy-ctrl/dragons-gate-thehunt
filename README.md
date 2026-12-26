@@ -4,7 +4,7 @@ Hunts supported targets with recovery, loot, groups, and optional walking.
 
 ## Install or upgrade in Mudlet
 
-Stop any running copy of TheHunt, then paste this line into the command bar of your Dragon's Gate profile. Requires Mudlet 5 or newer and GMCP.
+Paste this line into the command bar of your Dragon's Gate profile. Requires Mudlet 5 or newer and GMCP. If your older copy asks you to stop before updating, stop it, apply this upgrade, then start it again.
 
 ```lua
 lua installPackage("https://github.com/wizzydizzy-ctrl/dragons-gate-thehunt/releases/latest/download/TheHuntInstaller.mpackage")
@@ -34,7 +34,7 @@ Stay present and able to respond while the script runs. See the [Dragon's Gate R
 
 ## Update
 
-`check` reports the installed and available versions. Stop the script before running `update`. The updater validates the release URL, archive size, and SHA-256. It saves the installed version's release archive before replacing it. Use `rollback` to restore the previous verified release. Updates are manual.
+`check` reports the installed and available versions. Run `update` while the script is running or stopped. The script continues while Mudlet verifies the download, pauses while Mudlet installs it, and resumes if it was still running when the swap began. If installation fails, Mudlet attempts to restore the previous verified release and resume it. Stop the script before running `rollback` to switch to the previous saved release. Updates are manual.
 
 ## Build from source
 

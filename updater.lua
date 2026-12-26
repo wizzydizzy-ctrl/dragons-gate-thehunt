@@ -65,7 +65,11 @@ end
 
 local function replace(candidate, backup, targetVersion)
     cleanup()
-    if package.isRunning() then return package.say("Stop the script before applying the update.") end
+    local session
+    if package.isRunning() then session = package.pauseForUpdate() end
+    local function resume(entry)
+        if session then entry.resumeAfterUpdate(session) end
+    end
     local function restore(message)
         for _, name in ipairs(getPackages()) do
             if name == package.name then uninstallPackage(package.name); break end
@@ -74,12 +78,16 @@ local function replace(candidate, backup, targetVersion)
         local restored = ok and not reason and DGCombatPackages and DGCombatPackages.entries[package.name]
         if restored and restored.version == package.version then
             package.say(message .. " Restored version " .. restored.version .. ".")
+            resume(restored)
         else
             package.say(message .. " Install the saved package manually from " .. backup .. ".")
         end
     end
     local removed, errorText = uninstallPackage(package.name)
-    if removed == false or (removed == nil and errorText) then return package.say(tostring(errorText)) end
+    if not removed then
+        package.say("Could not replace the installed package. " .. tostring(errorText))
+        return resume(package)
+    end
     local ok, reason = installPackage(candidate)
     local installed = DGCombatPackages and DGCombatPackages.entries[package.name]
     if not ok or reason or not installed or installed.version ~= targetVersion then
@@ -87,11 +95,14 @@ local function replace(candidate, backup, targetVersion)
     end
     package.savePrevious(backup, package.version)
     installed.say("Installed version " .. installed.version .. ".")
+    resume(installed)
 end
 
 local function fetch(action)
     if pending then return package.say("A release check is already running.") end
-    if action == "update" and package.isRunning() then return package.say("Stop the script before updating.") end
+    if action == "update" and package.isRunning() and not package.pauseForUpdate then
+        return package.say("Stop the script before updating.")
+    end
     if not package.ensureDirectory() then return package.say("Could not create the package data directory.") end
     local work = { handlers = {}, folder = package.directory .. "/request-" .. tostring(getEpoch()):gsub("[^%d]", "") }
     if not lfs.mkdir(work.folder) then return package.say("Could not create an update staging directory.") end
