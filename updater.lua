@@ -127,7 +127,7 @@ local function fetch(action)
     download(work.folder .. "/latest.json", root .. "latest/download/manifest.json?check=" .. os.time(), function(path)
         local manifest, message = validate(read(path, 65536))
         if not manifest then return fail(message) end
-        if version(manifest.version) <= version(package.version) then
+        if package.version and version(manifest.version) <= version(package.version) then
             cleanup()
             return package.say("Version " .. package.version .. " is current.")
         end
@@ -135,14 +135,19 @@ local function fetch(action)
             cleanup()
             return package.say("Version " .. manifest.version .. " is available. Use " .. package.commandName .. " update.")
         end
-        fetchRelease(package.version, function(backup)
+        local function downloadUpdate(backup)
             fetchRelease(manifest.version, function(candidate, official)
                 if official.sha256:lower() ~= manifest.sha256:lower() or official.archive_size ~= manifest.archive_size then
                     return fail("Latest and versioned release manifests disagree.")
                 end
+                if not package.version then
+                    cleanup()
+                    return package.installFirst(candidate, official.version)
+                end
                 replace(candidate, backup, official.version)
             end)
-        end)
+        end
+        if package.version then fetchRelease(package.version, downloadUpdate) else downloadUpdate() end
     end)
 end
 

@@ -7,6 +7,21 @@ local package = {
     directory = root .. "/" .. name,
 }
 
+-- A player can retain private catalogs across updates by placing them in the profile.
+if not config.localData then
+    for _, catalog in ipairs({"DragonGateSpellCatalog", "DragonGateMonsterCatalog", "DragonGateObjectCatalog"}) do
+        local path = root .. "/LocalCatalogs/" .. catalog .. ".lua"
+        if lfs.attributes(path, "mode") == "file" then
+            local ok, rows = pcall(dofile, path)
+            if ok and type(rows) == "table" then
+                data[catalog] = rows
+            else
+                echo("\n[" .. name .. "] Could not read " .. catalog .. ". Using the bundled catalog.\n")
+            end
+        end
+    end
+end
+
 DGCombatPackages = DGCombatPackages or { entries = {} }
 local suite = DGCombatPackages
 if suite.entries[name] then suite.entries[name].dispose() end
@@ -122,6 +137,17 @@ function package.setStyle(style, subtype)
     if style ~= "status" then saveSettings() end
 end
 
+function package.adoptSettings(legacy)
+    if name == "GrindShield" then return end
+    loadSettings()
+    for field, expectedType in pairs(savedFields) do
+        if type(legacy[field]) == expectedType then engine[field] = legacy[field] end
+    end
+    engine.lootEnabled = engine.coinsEnabled or engine.itemsEnabled
+    if engine.wsetMode then engine.setWset(engine.wsetMode, engine.wsetWeaponType) end
+    saveSettings()
+end
+
 function package.run(action, aliasName)
     action = (action or ""):match("^%s*(.-)%s*$"):lower()
     if config.localData and (action == "check" or action == "update" or action == "rollback") then
@@ -154,9 +180,9 @@ function package.dispose()
     if name == "GrindShield" then engine.stop("Package unloaded.") else engine.unload() end
     if uninstallHandler then killAnonymousEventHandler(uninstallHandler) end
     suite.entries[name] = nil
-    if not suite.entries.TheHunt and not suite.entries.GrindTurning and suite.styleAlias then
-        killAlias(suite.styleAlias)
-        suite.styleAlias = nil
+    if not suite.entries.TheHunt and not suite.entries.GrindTurning then
+        if suite.styleAlias then killAlias(suite.styleAlias); suite.styleAlias = nil end
+        if suite.pausedWset then enableAlias("set weapon type"); suite.pausedWset = nil end
     end
 end
 
@@ -165,8 +191,13 @@ uninstallHandler = registerAnonymousEventHandler("sysUninstallPackage", function
     if packageName == name then package.dispose() end
 end)
 
-if name ~= "GrindShield" and not suite.styleAlias and exists("set weapon type", "alias") == 0
-    and not (OldCemeteryHunt and OldCemeteryHunt.wsetAlias) then
+function suite.ensureStyleAlias()
+    if suite.styleAlias or not (suite.entries.TheHunt or suite.entries.GrindTurning)
+        or (OldCemeteryHunt and OldCemeteryHunt.wsetAlias) then return end
+    if isActive("set weapon type", "alias") > 0 then
+        disableAlias("set weapon type")
+        suite.pausedWset = true
+    end
     suite.styleAlias = tempAlias(
         [[(?i)^wset[ \t]+(auto|status|claws?|bite|weapon|spells?|ma|brawl|missile)(?:[ \t]+([a-z0-9_-]+))?[ \t]*$]],
         function()
@@ -175,3 +206,4 @@ if name ~= "GrindShield" and not suite.styleAlias and exists("set weapon type", 
             if active then active.setStyle(matches[2]:lower(), matches[3]) end
         end)
 end
+suite.ensureStyleAlias()

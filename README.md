@@ -2,13 +2,15 @@
 
 Hunts supported targets with recovery, loot, groups, and optional walking.
 
-## Install in Mudlet
+## Install or upgrade in Mudlet
 
-Run this from the command line in a Dragon's Gate profile. Requires Mudlet 5 or newer and GMCP.
+Stop any running copy of TheHunt, then paste this line into the command bar of your Dragon's Gate profile. Requires Mudlet 5 or newer and GMCP.
 
 ```lua
-lua installPackage("https://github.com/wizzydizzy-ctrl/dragons-gate-thehunt/releases/latest/download/TheHunt.mpackage")
+lua installPackage("https://github.com/wizzydizzy-ctrl/dragons-gate-thehunt/releases/latest/download/TheHuntInstaller.mpackage")
 ```
+
+The same line installs TheHunt on a fresh profile, upgrades the older local alias package, or checks an existing GitHub install for updates. It saves a profile backup before replacing an older copy. Once installed, use `thehunt status` to see the version.
 
 ## Commands
 
@@ -40,4 +42,4 @@ Stay present and able to respond while the script runs. See the [Dragon's Gate R
 python3 build.py TheHunt 0.1.0 --output dist
 ```
 
-Attach the `.mpackage` and `manifest.json` to the GitHub Release with tag `v0.1.0`.
+Attach both `.mpackage` files and `manifest.json` to the GitHub Release with tag `v0.1.0`.

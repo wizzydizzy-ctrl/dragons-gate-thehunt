@@ -45,6 +45,38 @@ def write_member(archive, name, contents):
     archive.writestr(member, contents)
 
 
+def write_package(path, xml, metadata):
+    name = path.stem
+    with ZipFile(path, "w") as archive:
+        write_member(archive, f"{name}.xml", ET.tostring(xml, encoding="utf-8", xml_declaration=True))
+        write_member(archive, "config.lua", metadata)
+        write_member(archive, "NOTICE.txt", (HERE / "NOTICE.txt").read_text(encoding="utf-8"))
+
+
+def add_script(root, name, contents):
+    script = ET.SubElement(ET.SubElement(root, "ScriptPackage"), "Script", isActive="yes", isFolder="no")
+    ET.SubElement(script, "name").text = name
+    ET.SubElement(script, "script").text = contents
+
+
+def build_installer(name, output):
+    repo = PACKAGES[name][0]
+    installer = name + "Installer"
+    config = f'{{name = "{name}", repository = "{repo}"}}'
+    functions = ",\n".join(lua_function(HERE / path) for path in ("updater.lua", "sha256.lua"))
+    script = (
+        f"local install = {lua_function(HERE / 'installer.lua')}\n"
+        "tempTimer(0.25, function()\n"
+        f'    local removed, reason = uninstallPackage("{installer}")\n'
+        f'    if not removed then echo("\\n[{name}] " .. tostring(reason) .. "\\n"); return end\n'
+        f"    install({config}, {functions})\n"
+        "end)\n"
+    )
+    root = ET.Element("MudletPackage", version="1.001")
+    add_script(root, installer, script)
+    write_package(output / (installer + ".mpackage"), root, f'mpackage = "{installer}"\n')
+
+
 def build(name, version, output, local_data=False):
     if not re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", version):
         raise ValueError("Use a version such as 0.1.0.")
@@ -76,15 +108,11 @@ def build(name, version, output, local_data=False):
         f'if kit then kit.run(matches[3], matches[2]:lower()) else echo("\\n[{name}] Package failed to load.\\n") end'
     )
     ET.SubElement(alias, "regex").text = rf"(?i)^({aliases})(?:[ \t]+(.*))?$"
-    script = ET.SubElement(ET.SubElement(root, "ScriptPackage"), "Script", isActive="yes", isFolder="no")
-    ET.SubElement(script, "name").text = f"{name} Runtime"
-    ET.SubElement(script, "script").text = initializer
+    add_script(root, f"{name} Runtime", initializer)
     metadata = f'mpackage = "{name}"\ntitle = "{name}"\nversion = "{version}"\n'
-    xml = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-    with ZipFile(output / asset, "w") as archive:
-        write_member(archive, f"{name}.xml", xml)
-        write_member(archive, "config.lua", metadata)
-        write_member(archive, "NOTICE.txt", (HERE / "NOTICE.txt").read_text(encoding="utf-8"))
+    write_package(output / asset, root, metadata)
+    if not local_data:
+        build_installer(name, output)
     payload = (output / asset).read_bytes()
     manifest = {
         "package": name, "version": version, "minimum_mudlet": "5.0.0",
@@ -98,7 +126,7 @@ def build(name, version, output, local_data=False):
 def export(name, destination):
     repo, engine, _, description, controls = PACKAGES[name]
     destination.mkdir(parents=True, exist_ok=True)
-    for path in ("build.py", "package.lua", "updater.lua", "sha256.lua", "NOTICE.txt"):
+    for path in ("build.py", "package.lua", "installer.lua", "updater.lua", "sha256.lua", "NOTICE.txt"):
         shutil.copy2(HERE / path, destination / path)
     shutil.copytree(HERE / "data", destination / "data", dirs_exist_ok=True)
     (destination / "src").mkdir(exist_ok=True)
