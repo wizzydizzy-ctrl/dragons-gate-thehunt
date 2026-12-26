@@ -13,14 +13,11 @@ HERE = Path(__file__).resolve().parent
 OWNER = "wizzydizzy-ctrl"
 PACKAGES = {
     "TheHunt": ("dragons-gate-thehunt", "OldCemeteryHunt.lua", "thehunt|cemhunt",
-        "Hunts supported targets with recovery, loot, groups, and optional walking.",
-        "Toggles include turn, walking, group, share, nest, loot coins, and loot items. Use cemhunt start for Old Cemetery mode."),
+        "Hunt supported Dragon's Gate monsters with class-based recovery, looting, group support, and optional walking."),
     "GrindShield": ("dragons-gate-grindshield", "GrindShield.lua", "grindshield",
-        "Trains Shield Use and recovery, and replaces broken armor or shields from carried spares.",
-        "Ready your shield before starting. The script checks carried inventory and backpacks for spares when gear breaks."),
+        "Train Shield Use and recovery while the script monitors your health, fatigue, room, and equipment."),
     "GrindTurning": ("dragons-gate-grindturning", "OldCemeteryHunt.lua", "grindturning",
-        "Trains Turn Undead as a Cleric, with separate attack, stripping, and loot switches.",
-        "Toggles include attack, group, strip, loot coins, and loot items. With attack off the script keeps turning immobilized undead."),
+        "Practice Turn Undead as a Cleric, with optional attacks, corpse stripping, and loot pickup."),
 }
 TABLES = ["DragonGateSpellCatalog", "DragonGateMonsterCatalog", "DragonGateObjectCatalog"]
 
@@ -80,7 +77,7 @@ def build_installer(name, output):
 def build(name, version, output, local_data=False):
     if not re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", version):
         raise ValueError("Use a version such as 0.1.0.")
-    repo, engine, aliases, _, _ = PACKAGES[name]
+    repo, engine, aliases, _ = PACKAGES[name]
     asset = f"{name}.mpackage"
     prefix = f"https://github.com/{OWNER}/{repo}/releases/"
     output.mkdir(parents=True, exist_ok=True)
@@ -124,7 +121,7 @@ def build(name, version, output, local_data=False):
 
 
 def export(name, destination):
-    repo, engine, _, description, controls = PACKAGES[name]
+    repo, engine, _, description = PACKAGES[name]
     destination.mkdir(parents=True, exist_ok=True)
     for path in ("build.py", "package.lua", "installer.lua", "updater.lua", "sha256.lua", "NOTICE.txt"):
         shutil.copy2(HERE / path, destination / path)
@@ -133,8 +130,10 @@ def export(name, destination):
     for path in (engine, "DragonGateCombatProfiles.lua"):
         shutil.copy2(source_path(path), destination / "src" / path)
     instructions = (HERE / "README.template.md").read_text(encoding="utf-8")
+    requirements, behavior = (HERE / "docs" / (name + ".md")).read_text(encoding="utf-8").split("\n## What it does\n", 1)
     for token, value in {
-        "NAME": name, "COMMAND": name.lower(), "REPO": repo, "DESCRIPTION": description, "CONTROLS": controls,
+        "NAME": name, "COMMAND": name.lower(), "REPO": repo, "DESCRIPTION": description,
+        "REQUIREMENTS": requirements.rstrip(), "BEHAVIOR": "## What it does\n" + behavior.rstrip(),
     }.items():
         instructions = instructions.replace("@" + token + "@", value)
     (destination / "README.md").write_text(instructions, encoding="utf-8")
@@ -145,7 +144,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     choices = PACKAGES
     if (HERE / "src").is_dir():
-        choices = [name for name, (_, engine, _, _, _) in PACKAGES.items() if (HERE / "src" / engine).is_file()]
+        choices = [name for name, (_, engine, _, _) in PACKAGES.items() if (HERE / "src" / engine).is_file()]
     parser.add_argument("name", choices=choices)
     parser.add_argument("version")
     parser.add_argument("--output", type=Path)

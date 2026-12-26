@@ -1,10 +1,16 @@
 # TheHunt
 
-Hunts supported targets with recovery, loot, groups, and optional walking.
+Hunt supported Dragon's Gate monsters with class-based recovery, looting, group support, and optional walking.
+
+## Requirements
+
+- Mudlet 5 or newer with GMCP enabled. Log in and wait for Mudlet to receive your character and vitals.
+- Start where you can safely fight targets recognized by the package. Choose an attack style with `wset`, or use `wset auto` to follow weapon readiness.
+- To cast, prepare the spells and carry the required runes. Spell choices depend on your character's Spellcasting skill, prepared spells, and available rune charges.
 
 ## Install or upgrade in Mudlet
 
-Paste this line into the command bar of your Dragon's Gate profile. Requires Mudlet 5 or newer and GMCP. If your older copy asks you to stop before updating, stop it, apply this upgrade, then start it again.
+Paste this line into the command bar of your Dragon's Gate profile. If your older copy asks you to stop before updating, stop it, apply the upgrade, then start it again.
 
 ```lua
 lua installPackage("https://github.com/wizzydizzy-ctrl/dragons-gate-thehunt/releases/latest/download/TheHuntInstaller.mpackage")
@@ -24,11 +30,20 @@ thehunt update
 thehunt rollback
 ```
 
-Toggles include turn, walking, group, share, nest, loot coins, and loot items. Use cemhunt start for Old Cemetery mode.
+## What it does
 
-A bare switch flips the setting. Add `on` or `off` to set it explicitly. Run one combat package at a time. TheHunt and GrindTurning accept `wset` to select the attack style, or you can prefix it with the package command.
+- Identifies supported monsters from room descriptions, targets them, and attacks with your selected style. Clerics can turn undead before attacking. Recovery depends on race, class, and available spells.
+- Strips corpses and collects supported loot when enabled. In group combat it finishes the fight before stripping and looting.
+- Can walk through normal exits, avoid immediately doubling back, and follow a fleeing target when appropriate. Walking starts off. `cemhunt start` limits the hunt to the Old Cemetery.
+- Respects other players in the room through its group and sharing settings. It can pause combat around other players and pass through when walking is enabled.
 
-TheHunt and GrindTurning save preferences by race, class, and path in the profile's `DragonGateCombat` folder. Spellcasting uses the character's actual skill and prepared spells. Public builds have starter targets and spells. Spell damage rankings use estimates. See the [public spell list](https://www.dragons-gate.com/manual/characters/classes/spells/).
+Common switches include `thehunt turn`, `thehunt walking`, `thehunt nest`, `thehunt group`, `thehunt share`, `thehunt loot coins`, and `thehunt loot items`. Run a switch by itself to toggle it or add `on` or `off`. Use `thehunt targets undead|living|both` to set which targets to engage.
+
+## What it does not do
+
+- It does not target collared pets or deliberately select a target whose keyword could also select a pet. The bundled catalog covers supported targets and spells only.
+- It does not open doors or use special passages for random walking.
+- It does not cast with a readied weapon. Turn Undead is available to Clerics.
 
 Stay present and able to respond while the script runs. See the [Dragon's Gate Rules of Conduct](https://dragons-gate.com/legal/rules/).
 
