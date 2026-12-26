@@ -1,0 +1,177 @@
+local config, data, makeEngine, makeUpdater, makeDigest = ...
+local name = config.name
+local command = name:lower()
+local root = getMudletHomeDir() .. "/DragonGateCombat" .. (config.localData and "Local" or "")
+local package = {
+    name = name, commandName = command, version = config.version, repository = config.repository,
+    directory = root .. "/" .. name,
+}
+
+DGCombatPackages = DGCombatPackages or { entries = {} }
+local suite = DGCombatPackages
+if suite.entries[name] then suite.entries[name].dispose() end
+
+function package.say(message)
+    echo("\n[" .. name .. "] " .. message .. "\n")
+end
+
+function package.ensureDirectory()
+    lfs.mkdir(root)
+    lfs.mkdir(package.directory)
+    return lfs.attributes(package.directory, "mode") == "directory"
+end
+
+local function readJSON(filename)
+    local file = io.open(package.directory .. "/" .. filename, "rb")
+    if not file then return {} end
+    local bytes = file:read(65537)
+    file:close()
+    if not bytes or #bytes > 65536 then return {} end
+    local ok, decoded = pcall(yajl.to_value, bytes)
+    return ok and type(decoded) == "table" and decoded or {}
+end
+
+local function writeJSON(filename, value)
+    if not package.ensureDirectory() then return nil end
+    local path = package.directory .. "/" .. filename
+    local file = io.open(path .. ".tmp", "wb")
+    if not file then return nil end
+    local written = file:write(yajl.to_string(value))
+    local closed = file:close()
+    return written and closed and os.rename(path .. ".tmp", path)
+end
+
+local settings = readJSON("settings.json")
+local profiles = data.DragonGateCombatProfiles
+local engine
+local savedFields = {
+    wsetMode = "string", wsetWeaponType = "string", targetMode = "string",
+    turnEnabled = "boolean", nestOnly = "boolean", groupEnabled = "boolean",
+    coinsEnabled = "boolean", itemsEnabled = "boolean",
+    grindGroupEnabled = "boolean", grindAttackEnabled = "boolean",
+    grindStripEnabled = "boolean", grindCoinsEnabled = "boolean", grindItemsEnabled = "boolean",
+}
+local defaults = {}
+local settingsKey
+
+local function loadSettings()
+    if name == "GrindShield" then return end
+    local status = gmcp and gmcp.Char and gmcp.Char.Status or {}
+    local class, race, path = profiles.identity(status)
+    local _, effective = profiles.forIdentity(class, race, path)
+    local key = table.concat({race, class, effective}, ":")
+    if settingsKey == key then return end
+    settingsKey = key
+    local saved = type(settings[key]) == "table" and settings[key] or {}
+    for field, expectedType in pairs(savedFields) do
+        if type(saved[field]) == expectedType then engine[field] = saved[field] else engine[field] = defaults[field] end
+    end
+    engine.lootEnabled = engine.coinsEnabled or engine.itemsEnabled
+end
+
+local function saveSettings()
+    if name == "GrindShield" or not settingsKey then return end
+    local snapshot = {}
+    for field in pairs(savedFields) do snapshot[field] = engine[field] end
+    settings[settingsKey] = snapshot
+    if not writeJSON("settings.json", settings) then package.say("Could not save settings.") end
+end
+
+function package.isRunning()
+    if name == "GrindShield" then return engine.isRunning() end
+    return engine.running == true
+end
+
+local function claim()
+    local legacy = (OldCemeteryHunt and OldCemeteryHunt.running)
+        or (GrindShield and GrindShield.isRunning and GrindShield.isRunning())
+    if legacy then
+        package.say("Stop the older local combat script before starting this package.")
+        return false
+    end
+    for otherName, other in pairs(suite.entries) do
+        if otherName ~= name and other.isRunning() then
+            package.say("Stop " .. otherName .. " before starting " .. name .. ".")
+            return false
+        end
+    end
+    return true
+end
+
+engine = makeEngine({ name = name, data = data, claim = claim, loadSettings = loadSettings })
+for field in pairs(savedFields) do defaults[field] = engine[field] end
+
+local hash
+local digest = { hex = function(data)
+    hash = hash or makeDigest()
+    return hash.hex(data)
+end }
+function package.savePrevious(path, version)
+    local file = io.open(path, "rb")
+    if not file then return end
+    local bytes = file:read(10485761)
+    file:close()
+    if bytes and #bytes <= 10485760 then writeJSON("previous.json", { version = version, sha256 = digest.hex(bytes) }) end
+end
+function package.previous() return readJSON("previous.json") end
+local updater = makeUpdater(package, digest)
+
+function package.setStyle(style, subtype)
+    loadSettings()
+    engine.setWset(style, subtype)
+    if style ~= "status" then saveSettings() end
+end
+
+function package.run(action, aliasName)
+    action = (action or ""):match("^%s*(.-)%s*$"):lower()
+    if config.localData and (action == "check" or action == "update" or action == "rollback") then
+        return package.say("This local build uses your development catalogs. Install the public package for GitHub updates.")
+    end
+    if action == "check" or action == "update" then return updater.fetch(action) end
+    if action == "rollback" then return updater.rollback() end
+    local style, subtype = action:match("^wset%s+([%a]+)%s*([%w_-]*)$")
+    if style and name ~= "GrindShield" then
+        return package.setStyle(style, subtype ~= "" and subtype or nil)
+    end
+
+    if action == "" or action == "status" or action == "help" then
+        package.say("Version " .. package.version .. ".")
+    end
+    if action == "help" then
+        package.say(command .. " check | update | rollback. Use the script while present at the keyboard.")
+    end
+    if name == "GrindShield" then return engine.command(action) end
+    loadSettings()
+    engine.command(action, aliasName == "cemhunt" and "cemhunt" or command)
+    if action ~= "" and action ~= "status" and action ~= "help" and action ~= "start" and action ~= "stop" then
+        saveSettings()
+    end
+end
+
+local uninstallHandler
+function package.dispose()
+    updater.cancel()
+    if name == "GrindShield" then engine.stop("Package unloaded.") else engine.unload() end
+    if uninstallHandler then killAnonymousEventHandler(uninstallHandler) end
+    suite.entries[name] = nil
+    if not suite.entries.TheHunt and not suite.entries.GrindTurning and suite.styleAlias then
+        killAlias(suite.styleAlias)
+        suite.styleAlias = nil
+    end
+end
+
+suite.entries[name] = package
+uninstallHandler = registerAnonymousEventHandler("sysUninstallPackage", function(_, packageName)
+    if packageName == name then package.dispose() end
+end)
+
+if name ~= "GrindShield" and not suite.styleAlias and exists("set weapon type", "alias") == 0
+    and not (OldCemeteryHunt and OldCemeteryHunt.wsetAlias) then
+    suite.styleAlias = tempAlias(
+        [[(?i)^wset[ \t]+(auto|status|claws?|bite|weapon|spells?|ma|brawl|missile)(?:[ \t]+([a-z0-9_-]+))?[ \t]*$]],
+        function()
+            local hunt, turning = suite.entries.TheHunt, suite.entries.GrindTurning
+            local active = turning and turning.isRunning() and turning or hunt or turning
+            if active then active.setStyle(matches[2]:lower(), matches[3]) end
+        end)
+end

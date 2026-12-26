@@ -1,0 +1,3208 @@
+-- Keep the DragonGate catalogs and DragonGateCombatProfiles.lua beside this file.
+-- thehunt start       Hunt mapped mobs in any area. Random walking is off by default.
+-- thehunt status      Show the current target or recovery state.
+-- thehunt stop        Stop the hunt.
+-- thehunt walking     Toggle random walking. Add on or off to set it explicitly.
+-- thehunt nest on|off Limit hunting and automatic movement to Beast's Nest rooms 8452–8468.
+-- thehunt healer NAME|off Identify a group healer whose class is hidden by their title.
+-- thehunt turn        Toggle Turn Undead. Add on or off to set it explicitly.
+-- thehunt group       Toggle combat with confirmed groupmates present. Defaults to off.
+-- With confirmed groupmates present, finish combat before stripping or picking up loot.
+-- Back out of rooms with four or more living mobs when grouped without a healer.
+-- Auto-walk and pursuit wait while a groupmate in the room is seated or resting.
+-- Dragons treat to full HP in a clear room while the group rests and stand when they do.
+-- thehunt share       Toggle combat with anyone present. Resets off on each hunt start.
+-- thehunt share NAME  Allow one named player in this room until you leave or stop.
+-- thehunt share off   Turn sharing off and clear the room exception.
+-- thehunt loot        Toggle stripping and ground pickups. Defaults to on.
+-- thehunt loot coins  Toggle loose coin pickup.
+-- thehunt loot items  Toggle item pickup and emptying containers stripped from orks.
+-- thehunt targets undead|living|both  Choose which mobs to attack. Defaults to both.
+-- cemhunt start       Start the original Old Cemetery-only mode.
+-- grindturning start  Train on undead as a Cleric.
+-- grindturning attack Toggle attacks. Add on or off to set it explicitly.
+-- With attacks off, GrindTurning keeps turning immobilized undead.
+-- GrindTurning trains with other players present and skips Righteous Globe.
+-- GrindTurning picks up silver coins in skeleton rooms. Use grindturning loot to toggle.
+-- Turn Undead defaults to on for clerics. Other classes attack undead directly.
+-- Grave robbers are living and use the selected attack style.
+-- Skip collared pets and any target whose command keyword could select a pet.
+-- In empty rooms, use Heal until HP is over 90%, then Vigor until fatigue is at
+-- least 90%. In combat, use Vigor to reach 80% after fatigue drops below 50%.
+-- Dragons only cast Dragon Vigor below 50% fatigue, including in empty rooms.
+-- After looting a clear room, Dragons treat to 80% HP before casting Vigor.
+-- Below 33% HP, sit and use Lay Hands until over 80% HP.
+-- Monitanian Fighters fight first, then sit and treat in a clear room until over 90% HP.
+-- Strip corpses and collect ground loot before combat, recovery or movement.
+-- In group mode, Heart Clerics check groupmates every 8 seconds in combat and when the room clears.
+-- Follow-up checks in quiet rooms wait 20 seconds, including after moving to another empty room.
+-- Heal pale or worse groupmates, and use Vigor for fatigued, haggard, or exhausted groupmates.
+-- Below 10% fatigue, switch to weapon mode. Ready a mace or spear if needed.
+-- Above 90%, restore the previous style. Remove the weapon for claws.
+-- Follow a fleeing target before routine health recovery if no other mobs remain.
+-- Clerics may use healing and vigor magic. Dragons may use Dragon Vigor.
+-- Skip rooms with players outside your group. Use show follow to identify existing followers.
+-- On a combat rank error, use tac for a single mob. Otherwise try retreat first.
+-- wset auto follows GMCP weapon readiness. Explicit styles such as bite override auto.
+-- With wset spells, use the highest-average eligible prepared attack spell.
+-- At Spellcasting 5, Heart Clerics prefer Holy Water against undead in spell mode.
+-- Keep Righteous Globe up for Turn Undead and automatic movement when it can be cast.
+-- Save runes with fewer than 10 weaves by switching to another eligible spell.
+-- A readied weapon switches spell mode to kill and prevents Heal and Vigor.
+-- Save the script, then start it from the player profile. No separate triggers required.
+
+local options = ...
+local packaged = type(options) == "table" and options or nil
+local source = debug.getinfo(1, "S").source
+local file = source:match("^@(.+)")
+local directory = file and (file:match("^(.*[/\\])") or "./")
+local function loadData(name)
+    if packaged then return assert(packaged.data[name]) end
+    return assert(loadfile(assert(directory, "Load TheHunt from its Lua file.") .. name .. ".lua"))()
+end
+local catalog = loadData("DragonGateSpellCatalog")
+local monsterKeywords = loadData("DragonGateMonsterCatalog")
+local objectKeywords = loadData("DragonGateObjectCatalog")
+local combatProfiles = loadData("DragonGateCombatProfiles")
+
+-- Preserve the callable hunt until the replacement has registered its handlers.
+local previousHunt = not packaged and OldCemeteryHunt or nil
+local permanentAlias = packaged ~= nil or options == "permanentAlias"
+local savedWset = previousHunt and previousHunt.wsetMode
+local savedWeaponType = previousHunt and previousHunt.wsetWeaponType
+local observedLevels = previousHunt and previousHunt.spellcastingLevels or {}
+local pendingSkill = previousHunt and previousHunt.pendingSkill or {}
+local dragonPaths = previousHunt and previousHunt.dragonPaths or {}
+local observedDeities = previousHunt and previousHunt.observedDeities or {}
+local turnEnabled = not previousHunt or previousHunt.turnEnabled ~= false
+local targetMode = previousHunt and previousHunt.targetMode or "both"
+local grindLootEnabled = true
+if previousHunt then
+    if previousHunt.grindLootEnabled ~= nil then
+        grindLootEnabled = previousHunt.grindLootEnabled
+    else
+        grindLootEnabled = previousHunt.silverLootEnabled ~= false
+    end
+end
+local grindStripEnabled = grindLootEnabled
+if previousHunt and previousHunt.grindStripEnabled ~= nil then
+    grindStripEnabled = previousHunt.grindStripEnabled
+end
+local hunt = { events = {}, paused = {}, wsetMode = savedWset, wsetWeaponType = savedWeaponType,
+    permanentAlias = permanentAlias, turnEnabled = turnEnabled, spellcastingLevels = observedLevels,
+    pendingSkill = pendingSkill, dragonPaths = dragonPaths, observedDeities = observedDeities, targetMode = targetMode,
+    groupEnabled = previousHunt and previousHunt.groupEnabled == true or false,
+    grindGroupEnabled = previousHunt and previousHunt.grindGroupEnabled == true or false,
+    nestOnly = previousHunt and previousHunt.nestOnly == true or false,
+    namedHealer = previousHunt and previousHunt.namedHealer,
+    lootEnabled = not previousHunt or previousHunt.lootEnabled ~= false,
+    grindAttackEnabled = not previousHunt or previousHunt.grindAttackEnabled ~= false,
+    grindStripEnabled = grindStripEnabled,
+    party = previousHunt and previousHunt.party or { followers = {} },
+    righteousGlobe = previousHunt and previousHunt.righteousGlobe }
+for _, field in ipairs({ "grindCoinsEnabled", "grindItemsEnabled" }) do
+    hunt[field] = grindLootEnabled
+    if previousHunt and previousHunt[field] ~= nil then hunt[field] = previousHunt[field] end
+end
+for _, field in ipairs({ "coinsEnabled", "itemsEnabled" }) do
+    hunt[field] = hunt.lootEnabled
+    if previousHunt and previousHunt[field] ~= nil then hunt[field] = previousHunt[field] end
+end
+
+local settings = {
+    vigorBelow = 0.50,
+    sitBelow = 0.33,
+    resumeAt = 0.80,
+    emptyRoomGoal = 0.90,
+    weaponBelow = 0.10,
+    restoreStyleAbove = 0.90,
+    spellRetry = 12,      -- Minimum seconds between attempts of the same spell
+    reserveWeaves = 10,
+    recoveryReplyTimeout = 12,
+    recoveryQueueGrace = 5,
+    combatReplyTimeout = 10,
+    runeRefreshInterval = 60,
+    actionReplyDelay = 0.20,
+    targetRetryDelay = 3,
+    rankReplyDelay = 0.10,
+    rangeReplyTimeout = 0.75,
+    tacticalReplyTimeout = 0.75,
+    groupDiagnosisInterval = 8,
+    quietDiagnosisInterval = 20,
+    diagnosisReplyTimeout = 1.5,
+    globeReplyGrace = 4,
+    globeRetryDelay = 30,
+}
+
+local attackVerbs = {
+    claws = "claw", bite = "bite", weapon = "kill", missile = "fire",
+    brawl = "punch", ma = "martial backhand at",
+}
+local attackReplyVerbs = { claw = true, bite = true, punch = true, swing = true, engage = true,
+    try = true, fire = true, shoot = true, backhand = true, kick = true, strike = true }
+local styleAliases = { claw = "claws", spell = "spells" }
+
+local function runeKey(name)
+    return name:lower():gsub("%-", " "):gsub("%s+", " "):match("^%s*(.-)%s*$")
+end
+
+local spellsByName, spellRunes, distributions = {}, {}, {}
+for id = 1, #catalog.records do
+    local spell = catalog.records[id]
+    local key = spell.name:lower()
+    if not spellsByName[key] then spellsByName[key] = {} end
+    table.insert(spellsByName[key], spell)
+    local runes = {}
+    for _, label in ipairs(spell.runes or {}) do
+        local name = label:match("^%d+%s+–%s+(.+)$")
+        if name then runes[#runes + 1] = runeKey(name) end
+    end
+    spellRunes[spell] = runes
+end
+
+local function rollDistribution(dice, sides)
+    local key = dice .. "d" .. sides
+    if distributions[key] then return distributions[key] end
+    local outcomes = { [0] = 1 }
+    for _ = 1, dice do
+        local nextRoll = {}
+        for total, count in pairs(outcomes) do
+            for roll = 1, sides do
+                local sum = total + roll
+                nextRoll[sum] = (nextRoll[sum] or 0) + count
+            end
+        end
+        outcomes = nextRoll
+    end
+    distributions[key] = outcomes
+    return outcomes
+end
+
+-- Known undead from the existing cemetery hunts. The monster list has no undead flag.
+local cemeteryUndead = {
+    ["lesser spirit"] = "spirit",
+    ["lesser wight"] = "wight",
+    skeleton = "skeleton",
+    haunt = "haunt",
+    ghoul = "ghoul",
+    zombie = "zombie",
+    ["flesh-eating zombie"] = "zombie",
+}
+
+-- The monster dump has no undead flag. Classify explicit undead names for filtering.
+local undeadKeywords = {
+    banshee = true, ghast = true, ghost = true, ghoul = true, lich = true, mummy = true,
+    revenant = true, skeleton = true, specter = true, spectre = true, undead = true,
+    vampire = true, wight = true, wraith = true, zombie = true,
+}
+
+local function classifiedUndead(name, keyword)
+    return cemeteryUndead[name] ~= nil or undeadKeywords[keyword] == true
+        or name:match("%f[%a]undead%f[%A]") ~= nil or name:match("%f[%a]zombie%f[%A]") ~= nil
+        or name:match("%f[%a]skeleton%f[%A]") ~= nil
+end
+
+local function targetAllowed(isUndead)
+    if hunt.grindTurning then return isUndead end
+    return hunt.targetMode == "both" or (isUndead and hunt.targetMode == "undead")
+        or (not isUndead and hunt.targetMode == "living")
+end
+
+-- These groups can send commands that interrupt combat or seated recovery.
+local competingTriggers = { "Grinding", "Looking", "Lay hands", "First Aid", "stand" }
+local opposites = {
+    north = "south", south = "north", east = "west", west = "east",
+    northeast = "southwest", southwest = "northeast", northwest = "southeast", southeast = "northwest",
+    up = "down", down = "up",
+}
+local shortDirections = {
+    n = "north", s = "south", e = "east", w = "west", ne = "northeast", nw = "northwest",
+    se = "southeast", sw = "southwest", u = "up", d = "down",
+}
+-- Directional connections from the Spur – Outskirts map. The overgrown path
+-- between 8454 and 8455 needs a manual search and traversal.
+local nestExits = {
+    [8452] = { northeast = 8453 },
+    [8453] = { north = 8454, southwest = 8452 },
+    [8454] = { south = 8453 },
+    [8455] = { north = 8456, southeast = 8458 },
+    [8456] = { south = 8455 },
+    [8457] = { northeast = 8462 },
+    [8458] = { northeast = 8459, south = 8457, northwest = 8455 },
+    [8459] = { north = 8460, southeast = 8458 },
+    [8460] = { southeast = 8465, south = 8459 },
+    [8461] = { east = 8464, south = 8462, southwest = 8460 },
+    [8462] = { north = 8461, northeast = 8463 },
+    [8463] = { southwest = 8462, west = 8456 },
+    [8464] = { west = 8461 },
+    [8465] = { north = 8463, northeast = 8466, northwest = 8460 },
+    [8466] = { north = 8467, southwest = 8465 },
+    [8467] = { south = 8466, west = 8468 },
+    [8468] = { east = 8467, south = 8463 },
+}
+local function nestRestricted()
+    return hunt.nestOnly and hunt.allMobs and not hunt.grindTurning
+end
+
+local function huntAreaStatus()
+    if nestRestricted() then return "Hunting in Beast's Nest (rooms 8452–8468)." end
+    return hunt.allMobs and "Hunting mapped mobs in any area." or "Old Cemetery mode enabled."
+end
+
+local function canUseExit(direction)
+    if not nestRestricted() then return true end
+    local exits = nestExits[hunt.room]
+    local destination = exits and exits[direction]
+    return destination and (hunt.crowdedRooms[destination] or 0) <= getEpoch()
+end
+
+local pickupOrder = { "coin", "bag", "pouch", "sack", "box", "coffer", "chest", "torture" }
+local containerKeywords = { bag = true, pouch = true, beltpouch = true, sack = true,
+    box = true, strongbox = true, coffer = true, chest = true, satchel = true, backpack = true, knapsack = true }
+local grindGearOrder = {
+    "dark oiled leather breastplate",
+    "bronze studded buckskin armor",
+    "light slick hard snakeskin vest",
+    "coat of arms emblazoned iron shield",
+    "thick banded bamboo armor",
+}
+local fatigueWeapons = { "mace", "spear" }
+local priorityLoot = {}
+for _, keyword in ipairs(pickupOrder) do priorityLoot[keyword] = true end
+local serverTimedActions = {
+    attack = true, turn = true, strip = true, treat = true, heal = true, vigor = true,
+    globe = true, ["lay hands"] = true,
+}
+
+local function message(text, label)
+    echo("\n[" .. (label or (packaged and packaged.name) or (hunt.grindTurning and "GrindTurning" or "TheHunt"))
+        .. "] " .. text .. "\n")
+end
+
+local function vitals()
+    local char = (gmcp and gmcp.Char) or {}
+    return char.Vitals or {}, (char.Status or {}).name
+end
+
+local function selectedStyle()
+    if hunt.wsetMode then return hunt.wsetMode end
+    -- Honor a style already selected before this script was loaded.
+    if claws == true then return "claws" end
+    if bite == true then return "bite" end
+    if weapon == true then return "weapon" end
+    if missile == true then return "missile" end
+    if brawl == true then return "brawl" end
+    if ma == true then return "ma" end
+    if spells == true then return "spells" end
+    return "auto"
+end
+
+local function effectiveStyle(mode, readied)
+    if mode == "spells" then
+        if readied == true then return "weapon" end
+        if readied == false then return "spells" end
+        return nil
+    end
+    if mode == "auto" or mode == "weapon" then
+        if readied == true then return "weapon" end
+        if readied == false then return "claws" end
+        return nil
+    end
+    return mode
+end
+
+local function syncWset()
+    if not hunt.wsetMode then return end
+    local data = vitals()
+    local style = effectiveStyle(hunt.wsetMode, data.weapon_readied)
+    claws, bite, weapon = style == "claws", style == "bite", style == "weapon"
+    missile, brawl, ma, spells = style == "missile", style == "brawl", style == "ma", style == "spells"
+    weaponType = weapon and hunt.wsetWeaponType or nil
+end
+
+local function wsetStatus()
+    local data = vitals()
+    local readied = data.weapon_readied
+    local mode = selectedStyle()
+    local style = effectiveStyle(mode, readied)
+    local equipment = readied == true and "weapon ready" or readied == false and "no weapon ready" or "weapon readiness unknown"
+    return "wset " .. mode .. " (" .. equipment .. ") -> " .. (style or "waiting for GMCP")
+end
+
+function hunt.setWset(mode, subtype)
+    if type(mode) ~= "string" then return end
+    mode = mode:lower()
+    mode = styleAliases[mode] or mode
+    if mode == "status" then message(wsetStatus()); return end
+    if mode ~= "auto" and mode ~= "spells" and not attackVerbs[mode] then return end
+
+    hunt.fatigueFallback, hunt.fatigueWeaponAttempt = nil, 0
+    hunt.wsetMode = mode
+    hunt.wsetWeaponType = mode == "weapon" and type(subtype) == "string" and subtype:lower() or nil
+    syncWset()
+    message(wsetStatus())
+end
+
+local function roomId()
+    local room = gmcp and gmcp.Room and gmcp.Room.Info
+    return room and tonumber(room.num)
+end
+
+local function normalized(value)
+    return type(value) == "string" and value:match("^%s*(.-)%s*$"):lower() or ""
+end
+
+local function characterHud(name)
+    local controller = DGHUD and DGHUD.controller
+    local state = controller and controller.last_state
+    if state and state.character and normalized(state.character.name) == name then return state, controller end
+end
+
+local function characterIdentity(name, state)
+    local status = gmcp and gmcp.Char and gmcp.Char.Status or {}
+    local displayed = state and state.character
+    return combatProfiles.identity(status, displayed, dragonPaths[name])
+end
+
+local function currentClass(name)
+    local nameKey = normalized(name)
+    return (characterIdentity(nameKey, characterHud(nameKey)))
+end
+
+local function observeCharacter(line)
+    local level = line:match("^%*?Spellcasting%s+%d+%s+(%d+)$")
+    local trained = line == "There you are given advanced instruction in the Spellcasting skill until your return."
+    local lookingAtSelf = line:match("^You are %S+ .-stage Dragon%.")
+    local deity = line:match("^You are an? .- follower of (.-)%.$")
+        or (line == "You have not yet dedicated to a deity." and "none")
+    if not level and not trained and not lookingAtSelf and not deity then return end
+    local _, name = vitals()
+    name = normalized(name)
+    if name == "" then return end
+    if level then
+        observedLevels[name], pendingSkill[name] = tonumber(level), nil
+    elseif trained then
+        observedLevels[name], pendingSkill[name] = nil, true
+    elseif deity then
+        observedDeities[name], hunt.nextReligionCheck = normalized(deity), nil
+    elseif normalized(line):find("you are " .. name .. " ", 1, true) == 1 then
+        dragonPaths[name] = combatProfiles.dragonPath(line) or dragonPaths[name]
+    end
+end
+
+local function spellcastingLevel(name, state)
+    if observedLevels[name] then return observedLevels[name] end
+    if pendingSkill[name] then return end
+    local skills = state and state.skills and state.skills.items or {}
+    for _, skill in ipairs(skills) do
+        if skill.name == "Spellcasting" and tonumber(skill.level) then return tonumber(skill.level) end
+    end
+end
+
+local function validSlot(value)
+    local slot = tonumber(value)
+    if slot and slot >= 1 and slot <= 9999 and slot % 1 == 0 then return slot end
+end
+
+local function permissionAllows(value, current)
+    if not value or value == "Any" then return true end
+    for entry in value:gsub("  +", "\n"):gmatch("[^\n]+") do
+        if normalized(entry) == current then return true end
+    end
+    return false
+end
+
+local function inferredSubclass(class, prepared)
+    local path
+    for _, item in ipairs(prepared) do
+        for _, spell in ipairs(spellsByName[normalized(item.name)] or {}) do
+            local restricted = normalized(spell.subclass)
+            if normalized(spell.class) == class and restricted:match("^[a-z]+/[a-z%-]+$") then
+                if path and path ~= restricted then return end
+                path = restricted
+            end
+        end
+    end
+    return path
+end
+
+local function expectedDamage(spell, level)
+    local dice, sides, base, perLevel, cap = spell.dice, spell.sides, spell.base, spell.perLevel, spell.cap
+    if not dice then
+        local d, s, b, p, c = (spell.damage or ""):match("^(%d+)d(%d+)([+-]%d+) %+([%d.]+)/lvl %(Max: (%d+)%)$")
+        if not d then return 0 end
+        dice, sides, base, perLevel, cap = tonumber(d), tonumber(s), tonumber(b), tonumber(p), tonumber(c)
+    end
+    local adjustment = base + math.floor(perLevel * level)
+    if dice == 0 then return math.min(cap, adjustment) end
+    local total = 0
+    for roll, count in pairs(rollDistribution(dice, sides)) do
+        total = total + math.min(cap, roll + adjustment) * count
+    end
+    return total / sides ^ dice
+end
+
+local function preparedCorridors(name, state)
+    local prepared = state and state.spells
+    if hunt.recognizedCorridors and hunt.corridorCharacter == name then return hunt.recognizedCorridors end
+    if prepared and prepared.known then return prepared.items or {} end
+end
+
+local function characterProfile(name, state, prepared)
+    state = state or characterHud(name)
+    local class, race, subclass = characterIdentity(name, state)
+    local inferred
+    if subclass == "" and race ~= "dragon" then
+        local corridors = prepared or preparedCorridors(name, state)
+        if corridors and #corridors > 0 then inferred = inferredSubclass(class, corridors) end
+    end
+    local profile, path = combatProfiles.forIdentity(class, race, subclass, inferred)
+    return profile, class, race, path
+end
+
+local function characterDeity(name, state)
+    local status = gmcp and gmcp.Char and gmcp.Char.Status or {}
+    local deity = normalized(status.deity)
+    if deity == "" then deity = observedDeities[name] or normalized(state and state.character.deity) end
+    return deity
+end
+
+local function spellEligibility(name, state, level, prepared)
+    local _, class, race, subclass = characterProfile(name, state, prepared)
+    local deity = characterDeity(name, state)
+    return function(spell)
+        return spell.level <= level and spell.excludeRace ~= race
+            and permissionAllows(spell.class, class) and permissionAllows(spell.race, race)
+            and permissionAllows(spell.subclass, subclass) and permissionAllows(spell.gods, deity)
+    end, subclass
+end
+
+local function runesAvailable(spell, counts, minimumWeaves)
+    if (hunt.runeBlockedUntil[spell] or 0) > getEpoch() then return false end
+    local runes = spellRunes[spell]
+    if #runes == 0 or not counts then return false end
+    for _, rune in ipairs(runes) do
+        if (counts[rune] or 0) < (minimumWeaves or settings.reserveWeaves) then return false end
+    end
+    return true
+end
+
+local function bestSpells(name, state, level, prepared, counts, isUndead)
+    local eligible, subclass = spellEligibility(name, state, level, prepared)
+    local ranged, touch, holyWater
+    for _, item in ipairs(prepared) do
+        local slot = validSlot(item.number)
+        if slot then
+            for _, spell in ipairs(spellsByName[normalized(item.name)] or {}) do
+                if spell.attack and eligible(spell) and runesAvailable(spell, counts) then
+                    local delay = spell.name == "light dart" and 7.25 or math.max(spell.delay or 0, 3) + 0.25
+                    local choice = { slot = slot, delay = delay, average = expectedDamage(spell, level), record = spell }
+                    if isUndead and subclass == "cleric/heart" and spell.name == "holy water" then
+                        holyWater = holyWater or choice
+                    end
+                    local existing = spell.touch and touch or (not spell.touch and ranged)
+                    if not existing or choice.average > existing.average
+                        or (choice.average == existing.average and choice.delay < existing.delay) then
+                        if spell.touch then touch = choice else ranged = choice end
+                    end
+                end
+            end
+        end
+    end
+    return ranged, touch, holyWater
+end
+
+local function observeCorridors(line)
+    local _, name = vitals()
+    name = normalized(name)
+    if line:match("^You have prepared the following corridors%.+$") then
+        hunt.corridorCharacter, hunt.corridorReport = name, {}
+        return
+    end
+    local report = hunt.corridorReport
+    if not report then return end
+    if hunt.corridorCharacter ~= name then hunt.corridorReport = nil; return end
+    local number, spell = line:match("^(%d+)%s+(.+)%s+%(%s*[%w_%-]+%s*%)%s*%[[A-Z]%]%s*%d+$")
+    if number then
+        if #report < 256 then table.insert(report, { number = tonumber(number), name = normalized(spell) }) end
+        return
+    end
+    if line == "None." then report.empty = true; return end
+    if (report.empty or #report > 0) and (line == ">" or line:match("^%[%d+%].*hp.*>$")
+        or line:match("^You have the following elemental runes")) then
+        hunt.recognizedCorridors, hunt.corridorReport = report, nil
+    end
+end
+
+local function saveRuneCounts(name, counts)
+    hunt.runeCharacter, hunt.runeCounts, hunt.runeReadAt = name, counts, getEpoch()
+    hunt.runeCheckUntil = nil
+end
+
+local function discardRuneCounts()
+    hunt.runeCharacter, hunt.runeCounts, hunt.runeReadAt, hunt.runeHudStamp = nil, nil, nil, nil
+    hunt.runeReport, hunt.pendingRuneCast, hunt.runeBlockedUntil = nil, nil, {}
+end
+
+local function observeRunes(line)
+    local _, character = vitals()
+    local name = normalized(character)
+    if name == "" then return end
+    if line == "You have the following elemental runes available to you..." then
+        hunt.runeReport = { character = name, counts = {}, rows = false }
+        return
+    end
+    local report = hunt.runeReport
+    if report and report.character == name then
+        if line == "You may use the following modifier runes upon them..."
+            or line == "You may use them with the following shapes..."
+            or line == "See INFO RUNESPELLS for memorized corridors." or line == ">"
+            or line:match("^%[%d+%].*hp.*>$") then
+            if report.rows then saveRuneCounts(name, report.counts) end
+            hunt.runeReport = nil
+            return
+        end
+        if line == "None." then report.rows = true; return end
+        for rune, count in line:gmatch("([%a][%a %-]-)%s+%-%s+(%d+)%s+weaves?%s+remain") do
+            report.counts[runeKey(rune)] = tonumber(count)
+            report.rows = true
+        end
+        return
+    end
+
+    local cast = hunt.pendingRuneCast
+    if not cast or cast.character ~= name then return end
+    if line:match("^Weaving those runes cost you %d+ FPs?%.$") then
+        if hunt.runeCharacter == name and hunt.runeCounts then
+            for _, rune in ipairs(spellRunes[cast.record]) do
+                local count = hunt.runeCounts[rune]
+                if count then hunt.runeCounts[rune] = math.max(0, count - 1) end
+            end
+        end
+        hunt.pendingRuneCast = nil
+    elseif line == "You don't have the required runes or charges left to invoke this combination!" then
+        hunt.runeReadAt, hunt.nextRuneCheck, hunt.pendingRuneCast = nil, 0, nil
+        hunt.runeBlockedUntil[cast.record] = getEpoch() + settings.runeRefreshInterval
+        if cast.groupmate then
+            hunt.groupSpellRetry[cast.kind][cast.groupmate] = nil
+            local patient = hunt.diagnosedGroup[cast.groupmate]
+            if patient then patient[cast.kind] = cast.need end
+        elseif cast.kind == "heal" then
+            hunt.nextHeal = 0
+        elseif cast.kind == "vigor" then
+            hunt.nextVigor = 0
+        elseif cast.kind == "globe" and hunt.righteousGlobe then
+            hunt.righteousGlobe.pendingUntil = nil
+        end
+        return true
+    end
+end
+
+local function sameTacticalRank(controller)
+    local tactical = controller and controller.tactical
+    if not tactical or type(tactical.status) ~= "function" or tactical.room ~= hunt.room then return nil, false end
+    local status = tactical:status()
+    if status.stale or #status.ranks == 0 then return nil, status.pending end
+    for _, rank in ipairs(status.ranks) do
+        if rank.offset == 0 then
+            local total = hunt.liveCounts[hunt.targetDescription] or 1
+            for _, group in ipairs(rank.groups) do
+                if group.name:lower() == hunt.targetDescription and group.count >= total then return true, status.pending end
+            end
+            return false, status.pending
+        end
+    end
+    return nil, status.pending
+end
+
+local characterWord = "%a[%a'%-]*"
+
+local function currentParty()
+    local _, name = vitals()
+    local character = normalized(name)
+    if character == "" then return end
+    if hunt.party.character ~= character then
+        hunt.party = { character = character, followers = {} }
+    end
+    return hunt.party
+end
+
+local function observeParty(line)
+    local party = currentParty()
+    if not party then return end
+
+    local leader = line:match("^You follow (" .. characterWord .. ")%.$")
+        or line:match("^You follow (" .. characterWord .. ") .+%.%.%.$")
+        or line:match("^You are already following (" .. characterWord .. ")%.$")
+    if leader and not leader:match("^%u") then leader = nil end
+    if leader then
+        leader = normalized(leader)
+        if party.leader ~= leader then party.leader, party.followers = leader, {} end
+        return
+    end
+
+    local follower = line:match("^(" .. characterWord .. ") is following you[.!]$")
+    local otherFollower, followed = line:match("^(" .. characterWord .. ") is following (" .. characterWord .. ")[.!]$")
+    if followed and (normalized(followed) == party.leader or normalized(followed) == party.character) then
+        follower = otherFollower
+    end
+    if follower then party.followers[normalized(follower)] = true; return end
+
+    local removed = line:match("^(" .. characterWord .. ") leaves your group%.$")
+        or line:match("^(" .. characterWord .. ") leaves the group%.$")
+        or line:match("^You remove (" .. characterWord .. ") from your group[.!]$")
+    local disbanded = line:match("^(" .. characterWord .. ") disbands %a+ group[.!]$")
+    local droppedBy = line:match("^(" .. characterWord .. ") removes you from %a+ group[.!]$")
+    if line == "You leave the group." or line == "You disband your group."
+        or (party.leader and (party.leader == normalized(disbanded) or party.leader == normalized(droppedBy)
+            or party.leader == normalized(removed))) then
+        party.leader, party.followers = nil, {}
+    elseif removed then
+        party.followers[normalized(removed)] = nil
+    end
+end
+
+local function parseRoomPlayers(list)
+    -- A truncated or unrecognized roster still counts as occupied.
+    if not list or not list:match("%.$") then return nil, nil end
+    local names, resting, healers, annotations = {}, {}, {}, {}
+    list = list:gsub("%b()", function(annotation)
+        annotations[#annotations + 1] = normalized(annotation:sub(2, -2))
+        return " @" .. #annotations
+    end):gsub("%s*%.$", ""):gsub(",?%s+and%s+", ",")
+    for entry in list:gmatch("[^,]+") do
+        local description = entry:match("^%s*(.-)%s*$"):gsub("^Guide%s+", "")
+        local name = description:match("^(" .. characterWord .. ") the %S")
+        if not name then return nil, nil end
+        names[#names + 1] = name
+        local title = description:match(" the (.+)$"):lower()
+        if title:match("%f[%a]cleric%f[%A]") or title:match("%f[%a]healer%f[%A]") then
+            healers[normalized(name)] = true
+        end
+        for index in description:gmatch("@(%d+)") do
+            local posture = annotations[tonumber(index)]
+            if posture == "seated" or posture == "sitting" or posture == "resting" or posture == "lying down"
+                or posture == "sleeping" then resting[normalized(name)] = name end
+        end
+    end
+    if #names > 0 then return names, resting, healers end
+    return nil, nil
+end
+
+local function observeGroupPosture(line)
+    local name, action = line:match("^(" .. characterWord .. ") ([%a%s]+)%.$")
+    if not name then return end
+    local party = currentParty()
+    local key = normalized(name)
+    if not party or (party.leader ~= key and not party.followers[key]) then return end
+    local resting = hunt.restingRoomPlayers
+    if action == "sits down" or action == "sits up" or action == "lies down"
+        or action == "settles in to rest" or action == "tends his wounds"
+        or action == "tends her wounds" or action == "tends their wounds" then
+        resting[key] = name
+    elseif action == "stands up" or action == "stands" or action == "gets up"
+        or action == "rises to his feet" or action == "rises to her feet" then
+        resting[key] = nil
+    end
+end
+
+local function groupCombatEnabled()
+    if hunt.grindTurning then return hunt.grindGroupEnabled end
+    return hunt.groupEnabled
+end
+
+local function seatedGroupmate()
+    local party = groupCombatEnabled() and currentParty()
+    if not party then return end
+    for name, display in pairs(hunt.restingRoomPlayers or {}) do
+        if party.leader == name or party.followers[name] then return display end
+    end
+end
+
+local function roomOccupied()
+    local ownName = normalized(hunt.character)
+    local party = groupCombatEnabled() and currentParty()
+    local groupmates = party and {}
+    local healerPresent, occupied = false, false
+    local shared = hunt.sharedRoom
+    local sharedName = shared and shared.room == roomId() and shared.name
+    local allowOthers = hunt.grindTurning or hunt.shareAll
+    local function notePlayer(name, class)
+        name = normalized(name)
+        if name ~= "" and name == ownName then return end
+        if name ~= "" and party and (party.leader == name or party.followers[name]) then
+            groupmates[name] = true
+            class = normalized(class)
+            if name == hunt.namedHealer or class == "cleric" or class == "healer"
+                or (hunt.roomHealers and hunt.roomHealers[name]) then
+                healerPresent = true
+            end
+        elseif name ~= sharedName and not allowOthers then
+            occupied = true
+        end
+    end
+    if hunt.otherPlayers then
+        if not hunt.roomPlayers and not allowOthers then occupied = true end
+        for _, name in ipairs(hunt.roomPlayers or {}) do
+            notePlayer(name)
+        end
+    end
+    local players = gmcp and gmcp.Room and gmcp.Room.Players
+    if type(players) == "table" then
+        for _, player in pairs(players) do
+            local name = type(player) == "table" and player.name or player
+            notePlayer(name, type(player) == "table" and player.class)
+        end
+    end
+    return occupied, groupmates, healerPresent
+end
+
+local function issue(command, delay, kind, key)
+    local now = getEpoch()
+    hunt.readyAt = now + delay
+    hunt.lastAction, hunt.lastKey = kind, key
+    if hunt.grindTurning and (kind == "sit" or kind == "stand" or kind == "lay hands") then
+        local data = vitals()
+        hunt.pendingRecovery = { kind = kind, hpBefore = tonumber(data.hp), position = tonumber(data.position),
+            deadline = now + settings.recoveryReplyTimeout }
+    end
+    if kind == "attack" or kind == "turn" or kind == "range" then
+        hunt.combatRequest = { identity = key, target = hunt.target, awaiting = true }
+    end
+    if hunt.grindTurning and (kind == "attack" or kind == "turn" or kind == "strip" or kind == "vigor") then
+        hunt.grindAction = { kind = kind, deadline = now + math.max(delay, settings.combatReplyTimeout) }
+    end
+    send(command)
+end
+
+local function releaseActionDelay(delay)
+    hunt.readyAt = math.min(hunt.readyAt, getEpoch() + (delay or settings.actionReplyDelay))
+end
+
+local function observeGrindAction(line, delay)
+    local action = hunt.grindAction
+    if not action then return end
+    if line == "** Command Queue Cleared." or line == "* Type-ahead queue full.  Command not processed." then
+        -- The command was canceled before a result. Allow the next room view to select that corpse.
+        if action.kind == "strip" and hunt.grindStrip and not hunt.grindStrip.confirmed then
+            local attempt = hunt.grindStrip
+            local corpses = hunt.skeletonCorpses[attempt.name] or {}
+            if corpses[attempt.slot] == attempt then corpses[attempt.slot] = false end
+            hunt.grindStrip = nil
+            hunt.needsLook = true
+        end
+        hunt.grindAction = nil
+        return
+    end
+    if action.kind == "strip" then
+        if line:match("^I don't think the .+ appreciates that!$") or line == "I don't see what you are referring to." then
+            hunt.grindAction, hunt.grindStrip = nil, nil
+        end
+    elseif (action.kind == "turn" and line:match("^You call out the name of your deity and point to the .+!$"))
+        or (action.kind == "attack" and attackReplyVerbs[line:match("^You (%a+).+!$")])
+        or ((action.kind == "attack" or action.kind == "vigor") and line:match("^Weaving those runes cost you %d+ FPs?%.$")) then
+        action.began = true
+    elseif (action.began and delay) or line == "It's called TURN UNDEAD not TURN DEAD."
+        or line == "This power only works against undead." or line == "I don't see what you are referring to."
+        or line == "You must move closer to your opponent's rank to engage in combat."
+        or line == "You don't have the required runes or charges left to invoke this combination!"
+        or line == "Just as you begin to attack, you suddenly lose all desire to engage in aggression for some reason!" then
+        hunt.grindAction = nil
+    end
+end
+
+local function observeRecovery(line, delay)
+    local pending = hunt.pendingRecovery
+    if not pending then return end
+    if line == "* Type-ahead queue full.  Command not processed." then
+        hunt.pendingRecovery = nil
+        return
+    end
+    if delay then
+        pending.deadline = math.max(pending.deadline, getEpoch() + delay + settings.recoveryQueueGrace)
+    end
+    if pending.kind == "sit" and (line == "You sit down." or line == "You sit up."
+        or line == "You are already seated!" or line == "You are seated.") then
+        hunt.pendingRecovery, hunt.recoveryResetUsed = nil, false
+    elseif pending.kind == "stand" and (line == "You stand up." or line == "You are already standing!") then
+        hunt.pendingRecovery, hunt.recovering = nil, false
+        hunt.recoveryResetUsed = false
+    elseif pending.kind == "lay hands" then
+        if line == "You place your hands upon your chest and pray for a moment." then
+            pending.began = true
+        elseif pending.began and line == "Nothing happens." then
+            pending.failed = true
+        elseif pending.began and (delay or line == ">" or line:match("^%[%d+%].* hp, .* ftg >$")) then
+            pending.finished = true
+            hunt.recoveryResetUsed = false
+            if hunt.lastAction == "lay hands" then releaseActionDelay() end
+        end
+    elseif pending.kind == "health" then
+        local hp, hpMax = line:match("^HP:%s*(%d+)%s*/%s*(%d+)%s+Ftg:")
+        if not hp then return end
+        local data = vitals()
+        hunt.recoveryHealth = { hp = tonumber(hp), hpMax = tonumber(hpMax), gmcpHP = tonumber(data.hp) }
+        hunt.pendingRecovery = nil
+        hunt.recoveryResetUsed = false
+        releaseActionDelay()
+    end
+end
+
+local function requestRecoveryHealth(now)
+    local previous = hunt.pendingRecovery
+    hunt.pendingRecovery = { kind = "health", deadline = now + settings.recoveryReplyTimeout,
+        attempts = (previous and previous.attempts or 0) + 1 }
+end
+
+local function waitingForRecovery(now, hp)
+    local pending = hunt.pendingRecovery
+    if not pending then return false end
+    if pending.kind == "health" and hunt.lastAction ~= "health" then
+        issue("health", 1, "health")
+        return true
+    end
+    if pending.finished then
+        if not pending.failed and hp <= pending.hpBefore and not pending.hpIncreased then
+            -- A completed heal can precede the GMCP update. Damage alone cannot confirm the heal.
+            requestRecoveryHealth(now)
+            issue("health", 1, "health")
+            return true
+        end
+        hunt.pendingRecovery = nil
+        return false
+    end
+    if now >= pending.deadline then
+        if pending.kind == "health" and pending.attempts < 2 then
+            requestRecoveryHealth(now)
+            issue("health", 1, "health")
+        elseif not hunt.recoveryResetUsed then
+            hunt.recoveryResetUsed = true
+            hunt.recoveryQueueReply = { deadline = now + settings.recoveryReplyTimeout }
+            message("No reply to " .. pending.kind .. ". Clearing the queue and resuming recovery.")
+            issue("q c", 1, "recovery queue clear")
+        elseif not pending.warned then
+            pending.warned = true
+            message("Waiting for the server to confirm " .. pending.kind .. ". Use q c to clear a stalled command.")
+        end
+    end
+    return true
+end
+
+local function invokeSpell(spell, targetName, kind, key, patient)
+    hunt.pendingRuneCast = { record = spell.record, character = normalized(hunt.character), kind = kind,
+        groupmate = patient and patient.key, need = patient and patient[kind] }
+    issue("invoke " .. spell.slot .. " at " .. targetName, spell.delay, kind, key)
+end
+
+local function observeRighteousGlobe(line)
+    local active = line:find("You are suddenly surrounded by a sphere of righteous light!", 1, true) == 1
+        or line:match("^You expend %d+ fatigue keeping up the righteous globe on yourself%.$") ~= nil
+    if not active and line ~= "The sphere of light about you dims and fades away." then return end
+    local _, name = vitals()
+    name = normalized(name)
+    if name == "" then return end
+    local current = hunt.righteousGlobe
+    if active and current and current.character == name and current.active then return end
+    hunt.righteousGlobe = { character = name, active = active }
+    if active and hunt.running and hunt.lastAction == "globe" then releaseActionDelay() end
+end
+
+local function updateRoundtime(newValue)
+    local value = tonumber(newValue)
+    if value and value >= 0 and value ~= hunt.lastRoundtime then
+        local previous = hunt.lastRoundtime
+        hunt.lastRoundtime = value
+        hunt.gmcpReadyAt = getEpoch() + value
+        if previous and previous > 0 and value == 0 and serverTimedActions[hunt.lastAction] then
+            releaseActionDelay()
+        end
+    end
+end
+
+local function setTarget(numbered, keyword, isUndead, description, ordinal)
+    hunt.target, hunt.targetIsUndead = numbered, isUndead
+    hunt.targetDescription, hunt.targetOrdinal = description, ordinal
+    hunt.targetIdentity = description and (ordinal .. " " .. description)
+    targetMob, target = numbered, keyword
+    if hunt.highlightKeyword == keyword then return end
+    if hunt.highlight then killTrigger(hunt.highlight) end
+    hunt.highlight, hunt.highlightKeyword = nil, keyword
+    if keyword then
+        -- The keyword comes from a fixed mob table and must be a literal word.
+        if keyword:match("^[a-z][a-z0-9'-]*$") then
+            hunt.highlight = tempRegexTrigger("(?i)\\b(" .. keyword .. ")\\b", function()
+                if selectString(matches[2], 1) >= 0 then
+                    setBold(true)
+                    fg("orange_red")
+                    resetFormat()
+                end
+            end)
+        end
+    end
+end
+
+local function refreshTarget()
+    setTarget(nil)
+    hunt.roomClear = false
+    hunt.rangeCommand, hunt.rankRecovery, hunt.immobilizedTarget, hunt.pendingTurn = nil, nil, nil, nil
+    if hunt.inScope then hunt.needsLook = true end
+end
+
+local function removeQueuedPickup(keyword)
+    if hunt.loot[keyword] and not priorityLoot[keyword] then
+        for index, queued in ipairs(hunt.lootOrder) do
+            if queued == keyword then table.remove(hunt.lootOrder, index); break end
+        end
+    end
+    hunt.loot[keyword] = nil
+end
+
+local function resyncGrindQueue()
+    local automatic = hunt.recoveryQueueReply ~= nil
+    local readHealth = hunt.pendingRecovery and hunt.pendingRecovery.kind == "health"
+    hunt.recoveryQueueReply, hunt.pendingRecovery, hunt.grindAction = nil, nil, nil
+    if not automatic then hunt.recoveryResetUsed = false end
+    hunt.pendingCoinPickup, hunt.pendingGearPickup, hunt.pendingRuneCast = nil, nil, nil
+    hunt.combatRequest, hunt.lastAction, hunt.lastKey = nil, nil, nil
+    hunt.readingRoom, hunt.lookDeadline, hunt.retryTargetAt = false, nil, nil
+    hunt.mobList, hunt.playerList, hunt.groundText = nil, nil, nil
+    hunt.corpse, hunt.grindCorpse = nil, nil
+    refreshTarget()
+    hunt.needsLook = true
+    releaseActionDelay()
+    if readHealth then requestRecoveryHealth(getEpoch()) end
+end
+
+local function resetRoomActions()
+    hunt.rejectedTargets, hunt.aggressionBlocked, hunt.loot, hunt.liveCounts = {}, {}, {}, {}
+    hunt.deadTurnCommands = {}
+    hunt.immobilizedTarget, hunt.pendingTurn = nil, nil
+    hunt.pickupTried, hunt.stripTried = {}, {}
+    hunt.corpse, hunt.mobList, hunt.lastAction, hunt.lastKey = nil, nil, nil, nil
+    hunt.combatRequest, hunt.retryTargetAt = nil, nil
+    hunt.rangeCommand, hunt.rankRecovery = nil, nil
+    hunt.exits, hunt.lootOrder = {}, {}
+    hunt.orkContainers, hunt.groundContainers, hunt.containerWork, hunt.discardedContainers = {}, {}, nil, {}
+    hunt.freshOrkDrops = nil
+    hunt.ignoredContainerKeywords = {}
+    hunt.checkLoot, hunt.collectDrops, hunt.groundText, hunt.lookDeadline = false, false, nil, nil
+    hunt.skeletonRoom, hunt.groundCoins, hunt.pendingCoinPickup = false, {}, nil
+    hunt.groundGear, hunt.pendingGearPickup, hunt.skippedGear = {}, nil, {}
+    hunt.skeletonCorpses, hunt.grindCorpse, hunt.grindStrip = {}, nil, nil
+    hunt.grindAction = nil
+    hunt.diagnosedClearRoom, hunt.diagnosisAfterCombat = false, false
+    hunt.diagnosis, hunt.diagnosedGroup = nil, {}
+end
+
+local function onRoomChange()
+    if not hunt.running then return end
+    local id = roomId()
+    if id == hunt.room then return end
+    hunt.sharedRoom = nil
+    local movement = hunt.pendingDirection
+    hunt.lastDirection = movement and movement.room == hunt.room and movement.direction or nil
+    if hunt.lastDirection and (hunt.lastAction == "walk" or hunt.lastAction == "chase" or hunt.lastAction == "escape") then
+        releaseActionDelay()
+    end
+    hunt.pendingDirection = nil
+    hunt.crowdEscape, hunt.escapeTried = nil, {}
+    local pursuit = hunt.pursuit
+    if pursuit and pursuit.departed and pursuit.origin == hunt.room and pursuit.direction == hunt.lastDirection then
+        pursuit.destination = id
+    else
+        hunt.pursuit = nil
+    end
+    hunt.room = id
+    hunt.inScope, hunt.readingRoom = false, false
+    hunt.finishedGroupRest = false
+    hunt.otherPlayers, hunt.sawOtherPlayer = false, false
+    hunt.roomPlayers, hunt.playerList, hunt.restingRoomPlayers, hunt.roomHealers = nil, nil, {}, {}
+    resetRoomActions()
+    hunt.needsLook = true
+    hunt.lookAfter = getEpoch() + 0.75 -- Give the normal room view time to arrive.
+    refreshTarget()
+end
+
+local function onRoomTitle(title)
+    if hunt.lookDeadline then releaseActionDelay() end
+    onRoomChange()
+    if hunt.roomTitle ~= title then resetRoomActions() end
+    hunt.roomTitle = title
+    hunt.inScope = (hunt.allMobs and (not nestRestricted() or nestExits[hunt.room] ~= nil))
+        or (not hunt.allMobs and title:lower():gsub("%.$", "") == "old cemetery")
+    hunt.readingRoom, hunt.sawOtherPlayer = true, false
+    hunt.playerList = nil
+    hunt.roomClear, hunt.roomObscured, hunt.unparsedMobList, hunt.walkPastBlocked = false, false, false, false
+    hunt.needsLook = false
+    hunt.mobList, hunt.corpse, hunt.exits = nil, nil, {}
+    hunt.grindCorpse = nil
+    hunt.groundText, hunt.checkLoot = nil, false
+    hunt.groundCoins, hunt.groundGear = {}, {}
+    for _, item in ipairs(hunt.groundContainers) do removeQueuedPickup(item.keyword) end
+    hunt.groundContainers, hunt.ignoredContainerKeywords = {}, {}
+    hunt.lookDeadline = nil
+    hunt.liveCounts, hunt.livingMobCount, hunt.hasPet = {}, 0, false
+    hunt.retryTargetAt = nil
+    setTarget(nil)
+end
+
+local function parseMobList(list)
+    local now = getEpoch()
+    list = list:lower():gsub("%s+", " "):gsub("%s*%.%s*$", "")
+    local entryStart = "(the %d+%a+%s+)"
+    list = list:gsub(",?%s+and%s+" .. entryStart, "\n%1"):gsub(",%s+" .. entryStart, "\n%1")
+    local entries, petKeywords = {}, {}
+    local unknownPet = false
+    for part in list:gmatch("[^\n]+") do
+        local ordinal, description = part:match("^%s*the (%d+%a+)%s+(.-)%s*$")
+        if description and not description:gsub("%b()", ""):find("[()]") then
+            local pet = false
+            for annotation in description:gmatch("%b()") do
+                if annotation:find("%f[%a]collar%f[%A]") then pet = true end
+            end
+            description = description:gsub("%s*%b()", ""):gsub("%s+$", "")
+            local corpse = not monsterKeywords[description] and description:match("^(.-) corpse$")
+            local name = corpse or description
+            local keyword = cemeteryUndead[name] or (name == "grave robber" and "robber")
+                or (hunt.allMobs and monsterKeywords[name])
+            if pet then
+                hunt.hasPet = true
+                local petKeyword = monsterKeywords[name] or keyword
+                if petKeyword then petKeywords[petKeyword] = true else unknownPet = true end
+                for word in name:gmatch("[a-z0-9'-]+") do petKeywords[word] = true end
+            else
+                if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then hunt.skeletonRoom = true end
+                if not corpse then hunt.livingMobCount = hunt.livingMobCount + 1 end
+                if keyword then entries[#entries + 1] = { name = name, keyword = keyword, ordinal = ordinal, corpse = corpse } end
+            end
+        else
+            hunt.unparsedMobList = true
+        end
+    end
+
+    if unknownPet or hunt.unparsedMobList then return end
+    local keywordCounts = {}
+    local skeletonCorpses = {}
+    for _, entry in ipairs(entries) do
+        local keyword = entry.keyword
+        local overlapsPet = false
+        for word in pairs(petKeywords) do
+            if word:sub(1, #keyword) == keyword then overlapsPet = true; break end
+        end
+        if not overlapsPet then
+            local ordinal = tonumber(entry.ordinal:match("^%d+"))
+            local position = (keywordCounts[keyword] or 0) + 1
+            keywordCounts[keyword] = position
+            -- Corpses and living mobs with different descriptions can share one command keyword.
+            local suffix = ({ [1] = "st", [2] = "nd", [3] = "rd" })[position % 10] or "th"
+            if position % 100 >= 11 and position % 100 <= 13 then suffix = "th" end
+            local numbered = position > 1 and position .. suffix .. " " .. keyword or keyword
+            local name = entry.name
+            if entry.corpse then
+                if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then
+                    -- Living skeletons change command ordinals. Track attempts by position among corpses only.
+                    local corpses = skeletonCorpses[name] or {}
+                    skeletonCorpses[name] = corpses
+                    local slot = #corpses + 1
+                    local previous = hunt.skeletonCorpses[name]
+                    corpses[slot] = previous and previous[slot] or false
+                    if hunt.grindStripEnabled and not hunt.corpse and not corpses[slot] then
+                        hunt.corpse, hunt.grindCorpse = numbered, { name = name, slot = slot }
+                    end
+                elseif not hunt.grindTurning and hunt.lootEnabled and not hunt.corpse and not hunt.stripTried[numbered] then
+                    hunt.corpse = numbered
+                end
+            else
+                hunt.liveCounts[name] = (hunt.liveCounts[name] or 0) + 1
+                local isUndead = classifiedUndead(name, keyword)
+                local pursuit = hunt.pursuit
+                local preferred = pursuit and pursuit.destination and pursuit.destination == hunt.room
+                    and pursuit.description == name and hunt.targetDescription ~= name
+                local retryAt = hunt.rejectedTargets[numbered]
+                local identity = ordinal .. " " .. name
+                if hunt.aggressionBlocked[identity] or hunt.deadTurnCommands[identity] == numbered
+                    or (hunt.grindTurning and hunt.notTurnable[name]) or not targetAllowed(isUndead) then
+                    hunt.walkPastBlocked = true
+                elseif retryAt and retryAt > now then
+                    hunt.retryTargetAt = math.min(retryAt, hunt.retryTargetAt or retryAt)
+                elseif not hunt.target or preferred then
+                    hunt.rejectedTargets[numbered] = nil
+                    setTarget(numbered, keyword, cemeteryUndead[name] ~= nil or (hunt.grindTurning and isUndead), name, ordinal)
+                end
+            end
+        end
+    end
+    if hunt.grindTurning then hunt.skeletonCorpses = skeletonCorpses end
+end
+
+local function turningEnabled()
+    return hunt.canTurn and (hunt.grindTurning or hunt.turnEnabled)
+end
+
+-- The game often prints the full description without its room-list ordinal.
+local function turnResult(line)
+    if not turningEnabled() or not hunt.targetIsUndead then return false end
+    local subject = line:match("^The (.+) is suddenly immobilized!$")
+    local success = subject ~= nil
+    local failed = line:match("^The (.+) is seemingly unimpressed by the attempt to turn it!$")
+    subject = subject or line:match("^The (.+) is no longer immobilized!$")
+        or line:match("^The (.+) suddenly takes on a very wild%-eyed look!$") or failed
+    if not subject then return false end
+
+    subject = subject:lower()
+    local ordinal, description = subject:match("^(%d+)%a+ (.+)$")
+    if (description or subject) ~= hunt.targetDescription then return true end
+    if ordinal and tonumber(ordinal) ~= hunt.targetOrdinal then return true end
+
+    if success then
+        if ordinal or hunt.liveCounts[hunt.targetDescription] == 1
+            or (hunt.lastAction == "turn" and hunt.pendingTurn == hunt.targetIdentity) then
+            hunt.immobilizedTarget = hunt.targetIdentity
+            hunt.pendingTurn = nil
+        end
+    elseif failed then
+        hunt.pendingTurn = nil
+    else
+        -- Fear and release both go back to turning the current target.
+        hunt.immobilizedTarget, hunt.pendingTurn = nil, nil
+    end
+    return true
+end
+
+local function combatantIdentity(subject)
+    local ordinal, description = subject:match("^(%d+)%a+ (.+)$")
+    return (ordinal or "1") .. " " .. (description or subject)
+end
+
+local function matchesTarget(subject)
+    return combatantIdentity(subject) == hunt.targetIdentity
+end
+
+local function confirmAttack(line)
+    local request = hunt.combatRequest
+    if not request or not request.target then return end
+    local subject = line:match("^You try to bite the (.+)!$") or line:match("^You bite at the (.+)!$")
+        or line:match("^You claw at the (.+)!$") or line:match("^You swing .- at the (.+)!$")
+        or line:match("^You punch at the (.+)!$") or line:match("^You engage the (.+)!$")
+    if not subject or combatantIdentity(subject:lower()) ~= request.identity then return end
+
+    request.awaiting = false
+    if hunt.grindAction and hunt.grindAction.kind == "attack" then hunt.grindAction.began = true end
+    if hunt.rejectedTargets[request.target] then
+        hunt.rejectedTargets[request.target] = nil
+        if not hunt.target and not hunt.readingRoom then refreshTarget() end
+    end
+    if hunt.rankRecovery and request.identity == hunt.targetIdentity then hunt.rankRecovery = nil end
+end
+
+local function releaseRankDelay()
+    -- Replace the estimate for a rejected command. Server roundtime is tracked separately.
+    releaseActionDelay(settings.rankReplyDelay)
+end
+
+local function handleFlee(line)
+    local text = line:lower()
+    if hunt.grindTurning and text:match("^the .+ turns and runs out via .+!$") then
+        hunt.rejectedTargets = {}
+        refreshTarget()
+        return true
+    end
+    local subject, direction = text:match("^the (.+) turns and runs (%a+)!$")
+    if not subject or (hunt.target and not matchesTarget(subject)) then return false end
+
+    direction = shortDirections[direction] or direction
+    if hunt.target and hunt.room and opposites[direction] then
+        hunt.pursuit = { description = hunt.targetDescription, direction = direction, origin = hunt.room }
+    end
+    hunt.rejectedTargets = {} -- A departure can change the remaining mobs' ordinals.
+    refreshTarget()
+    return true
+end
+
+local function targetAdvanced(line)
+    local subject, recipient = line:lower():match("^the (.+) advances towards? ([%a'%-]+)[.!]$")
+    if not subject or (recipient ~= "you" and recipient ~= normalized(hunt.character)) then return end
+    local recovery = hunt.rankRecovery
+    if (hunt.target and matchesTarget(subject)) or (recovery and hunt.readingRoom and not hunt.target
+        and combatantIdentity(subject) == recovery.identity) then
+        hunt.rankRecovery = { identity = combatantIdentity(subject), tried = "retry" }
+        hunt.rangeCommand = nil
+        if recovery then releaseRankDelay() end
+    end
+end
+
+local rankFailure = "You must move closer to your opponent's rank to engage in combat."
+local rankDirections = {
+    ["You must retreat to that target."] = "retreat",
+    ["You must advance to that target."] = "advance",
+}
+local rangeFailures = {
+    [rankFailure] = true,
+    ["You're too close."] = true,
+    ["I don't see what you are referring to."] = true,
+    ["You cannot move in that direction."] = true,
+    ["You can't move in that direction."] = true,
+}
+local function handleRankFailure(line)
+    if not hunt.target or hunt.lastKey ~= hunt.targetIdentity then return false end
+    if hunt.grindTurning and not hunt.grindAttackEnabled and hunt.lastAction == "attack" then
+        return rankDirections[line] ~= nil or rangeFailures[line] == true
+    end
+    local recovery = hunt.rankRecovery
+    local required = rankDirections[line]
+    if required and (hunt.lastAction == "attack" or hunt.lastAction == "turn" or hunt.lastAction == "range"
+        or (hunt.lastAction == "tactical" and recovery)) then
+        if not recovery or recovery.identity ~= hunt.targetIdentity then
+            recovery = { identity = hunt.targetIdentity }
+            hunt.rankRecovery = recovery
+        end
+        if recovery.required == required then return true end
+        recovery.followedDirections = recovery.followedDirections or {}
+        if recovery.followedDirections[required] then
+            recovery.pending, recovery.required, recovery.tried = nil, nil, "both"
+        else
+            recovery.pending, recovery.required, recovery.reportRank = nil, required, nil
+        end
+        hunt.rangeCommand = nil
+        releaseRankDelay()
+        return true
+    end
+    if recovery and recovery.identity == hunt.targetIdentity and hunt.lastAction == "range" then
+        if rangeFailures[line] or line:match("^You cannot retreat%f[%A]") or line:match("^You can't retreat%f[%A]")
+            or line:match("^You cannot advance%f[%A]") or line:match("^You can't advance%f[%A]") then
+            if recovery.tried == "retreat" then
+                if recovery.alternateTried then recovery.tried = "both" else recovery.pending = "advance" end
+            elseif recovery.tried == "advance" then
+                if recovery.tacticalFirst == "advance" and not recovery.alternateTried then
+                    recovery.pending, recovery.alternateTried = "retreat", true
+                else
+                    recovery.tried = "both"
+                end
+            end
+            releaseRankDelay()
+            return true
+        end
+    end
+    if line ~= rankFailure or (hunt.lastAction ~= "attack" and hunt.lastAction ~= "turn") then return false end
+    if recovery and recovery.identity == hunt.targetIdentity and recovery.tried == "retry" then
+        releaseRankDelay()
+        return true
+    end
+    local sameTarget = recovery and recovery.identity == hunt.targetIdentity
+    local direction = "retreat"
+    if sameTarget and recovery.tried == "retreat" and not recovery.alternateTried then
+        direction = "advance"
+    elseif not sameTarget and hunt.livingMobCount == 1 and not hunt.hasPet and not hunt.unparsedMobList then
+        direction = "tac"
+    end
+    hunt.rangeCommand = nil
+    hunt.rankRecovery = { identity = hunt.targetIdentity, pending = direction,
+        tacticalFirst = sameTarget and recovery.tacticalFirst or nil,
+        alternateTried = sameTarget and (recovery.alternateTried or recovery.tried == "advance") or nil }
+    releaseRankDelay()
+    return true
+end
+
+local function readTacticalRank(line)
+    local recovery = hunt.rankRecovery
+    if not recovery or recovery.tried ~= "tac" or recovery.pending or recovery.required or getEpoch() > recovery.tacDeadline
+        or hunt.readingRoom or hunt.targetIdentity ~= recovery.identity then return end
+
+    if line == "Standing in this rank is:" or line == "Standing in this rank are:" then
+        recovery.reportRank = "here"
+        return
+    end
+    local side, verb = line:match("^Standing (.-) at %d+ UDs?,%s+([a-z]+):$")
+    if side and (verb == "is" or verb == "are") then
+        if side == "behind you" then recovery.reportRank = "retreat"
+        elseif side == "in front of you" then recovery.reportRank = "advance"
+        else recovery.reportRank = nil end
+        return
+    end
+
+    local rank = recovery.reportRank
+    if not rank or normalized(line):find("[^%w%s%-,.'&()]") then return end
+    for member in line:gmatch("[^,]+") do
+        local mob = normalized(member):gsub("^the%s+", "")
+        if matchesTarget(mob) then
+            if rank == "here" then
+                recovery.tried = "retry"
+            else
+                recovery.pending, recovery.tacticalFirst = rank, rank
+            end
+            releaseRankDelay()
+            return
+        end
+    end
+end
+
+local function queuePickup(keyword, fresh)
+    if keyword == "coin" then
+        if not hunt.coinsEnabled then return end
+    elseif not hunt.itemsEnabled then return end
+    if fresh then hunt.pickupTried[keyword] = nil end
+    if hunt.pickupTried[keyword] or hunt.loot[keyword] then return end
+    hunt.loot[keyword] = true
+    if not priorityLoot[keyword] then hunt.lootOrder[#hunt.lootOrder + 1] = keyword end
+end
+
+local function lootKeyword(description, anyDrop)
+    description = description:gsub("%s+", " "):gsub("%s+$", "")
+    if description:match("%f[%a]coins?%s*$") then return "coin" end
+    if description:find("steel tipped leather torture whip", 1, true) then return "torture" end
+    local name = description:gsub("^open%s+", ""):gsub("^closed%s+", "")
+    local keyword = objectKeywords[name] or description:match("%f[%a]([a-z][a-z0-9'-]*)$")
+    if keyword and (priorityLoot[keyword] or anyDrop) then return keyword end
+end
+
+local function groundItemName(description)
+    return normalized(description):gsub("%s+", " "):gsub("^a%s+", ""):gsub("^an%s+", "")
+        :gsub("^some%s+", ""):gsub("^the%s+", ""):gsub("^%d+%s+", "")
+end
+
+local function containerInfo(description)
+    local name = groundItemName(description):gsub("^your%s+", "")
+    local state
+    while true do
+        local prefix, base = name:match("^(%a+)%s+(.+)$")
+        if prefix ~= "open" and prefix ~= "closed" and prefix ~= "broken" and prefix ~= "locked" then break end
+        if not state or prefix == "broken" then state = prefix end
+        name = base
+    end
+    local keyword = objectKeywords[name] or name:match("%f[%a]([a-z][a-z0-9'-]*)$")
+    local backpack = name:match("%f[%a]backpacks?%f[%A]") ~= nil or keyword == "backpack"
+    if containerKeywords[keyword] or backpack then return name, keyword, state, backpack end
+end
+
+local function observeContainerWork(line, prompt)
+    local work = hunt.containerWork
+    if not work or not work.waiting then return end
+    local stage = work.stage
+    local expected = work.name
+    local lowered = line:lower()
+    local nextStage
+    if stage == "get" then
+        local item = lowered:match("^you pick up (.+)%.$")
+        if item then
+            local name, _, state = containerInfo(item)
+            if name == expected and state ~= "broken" then nextStage = "inventory" end
+        end
+    elseif stage == "inventory" then
+        if lowered == "items equipped:" or lowered == "items carried:" then
+            work.reading = true
+        elseif work.reading then
+            local item = lowered:match("^(.-)%s+%[[%d%.]+%s+lbs?%]")
+            if item then
+                local name, keyword, state, backpack = containerInfo(item)
+                if keyword == work.keyword then
+                    work.count = work.count + 1
+                    if not backpack and name == expected and (state ~= "broken" or work.recheck) then
+                        work.matches = work.matches + 1
+                        work.position, work.open, work.broken = work.count, state == "open", state == "broken"
+                    end
+                end
+            elseif lowered:match("^your inventory totals ") or prompt then
+                if work.matches == 1 then
+                    work.selector = work.position == 1 and work.keyword or work.position .. " " .. work.keyword
+                    if work.recheck then nextStage = work.broken and "discard" or "done"
+                    else nextStage = work.open and "coins" or "open" end
+                else
+                    message("Could not uniquely identify the looted " .. work.keyword .. " in inventory. Leaving it intact.")
+                    nextStage = "done"
+                end
+            end
+        end
+    elseif stage == "open" then
+        local item = lowered:match("^you open (.+)%.$")
+        if (item and containerInfo(item) == expected) or lowered == "but it's already opened!" then
+            nextStage = "coins"
+        end
+    elseif stage == "coins" then
+        local item = lowered:match("^you remove .- coins? from (.+)%.$")
+        if item and containerInfo(item) == expected then
+            work.coinTakes = work.coinTakes + 1
+            nextStage = work.coinTakes < 6 and "coins" or "done"
+        elseif lowered:match('^i don\'t see any "coins?" in there!$') then
+            nextStage = "break"
+        end
+    elseif stage == "break" then
+        local item = lowered:match("^your (.+) just broke!$")
+        if (item and containerInfo(item) == expected) or lowered == "nothing left to break!" then
+            work.count, work.matches, work.reading, work.recheck = 0, 0, nil, true
+            nextStage = "inventory"
+        end
+    elseif stage == "discard" then
+        local item = lowered:match("^you drop (.+)%.$") or lowered:match("^you throw (.-) which ")
+        if item and containerInfo(item) == expected then
+            nextStage = "done"
+        elseif not work.drop and lowered == "you cannot do that when you're holding something else." then
+            work.drop, nextStage = true, "discard"
+        end
+    end
+
+    if not nextStage and (lowered == "** command queue cleared."
+        or lowered == "* type-ahead queue full.  command not processed."
+        or lowered == "i don't see what you are referring to."
+        or lowered:match('^i see no ".+" in the room!$')
+        or lowered:match('^i don\'t see any ".+" to get that from!$')
+        or lowered == "no room in your inventory for that object!"
+        or lowered == "hmmmph!  that's too heavy to lift right now!"
+        or lowered == "it's locked!") then
+        nextStage = "done"
+    end
+    if not nextStage then return end
+    work.waiting = nil
+    if nextStage == "done" then
+        hunt.containerWork = nil
+        if #hunt.orkContainers > 0 or (stage == "discard" and not lowered:match("shatters? on impact!$")) then
+            hunt.needsLook = true
+        end
+    else
+        work.stage = nextStage
+    end
+    releaseActionDelay()
+end
+
+local function scanLoot(line)
+    if hunt.grindTurning then
+        if not hunt.readingRoom or not (hunt.grindCoinsEnabled or hunt.grindItemsEnabled) then return end
+    elseif not hunt.lootEnabled then
+        return
+    end
+    line = line:lower()
+    local fresh = hunt.freshOrkDrops
+    if fresh and hunt.lastAction == "strip" and line:match("^you strip the .-ork's body%.$") then
+        fresh.confirmed = true
+    end
+    local taken = not hunt.grindTurning and line:match("^.+ just picked up (.+)%.$")
+    if taken then
+        local name = containerInfo(taken)
+        for index, drop in ipairs(hunt.orkContainers) do
+            if drop.name == name then table.remove(hunt.orkContainers, index); break end
+        end
+    end
+    local drop = not hunt.grindTurning and hunt.lastAction == "strip" and line:match("^you find its (.-)[.!]$")
+    if drop then
+        local name, keyword, state, backpack = containerInfo(drop)
+        if backpack then return end
+        if hunt.itemsEnabled and name and state ~= "broken"
+            and (hunt.lastKey == "ork" or hunt.lastKey and hunt.lastKey:match(" ork$")) then
+            removeQueuedPickup(keyword)
+            hunt.orkContainers[#hunt.orkContainers + 1] = { name = name, keyword = keyword }
+            return
+        end
+        local keyword = lootKeyword(drop, true)
+        if keyword and state ~= "broken" then queuePickup(keyword, true) end
+        return
+    end
+
+    local text = line
+    if hunt.readingRoom then
+        text = hunt.groundText and hunt.groundText .. " " .. line or line
+        text = text:gsub("^.*[.!?]%s+", "")
+        hunt.groundText = #text <= 4096 and not text:match("[.!?]$") and text or nil
+    end
+    local items = text:match("^(.-)%s+is here[.!]$") or text:match("^(.-)%s+are here[.!]$")
+    if not items then return end
+    local function separate(separator, article)
+        if article == "a" or article == "an" or article == "some" then return "\n" .. article .. " " end
+        return separator .. article .. " "
+    end
+    if hunt.grindTurning then
+        items = items:gsub(",?%s+and%s+", "\n"):gsub(",%s+", "\n")
+    else
+        items = items:gsub("(,?%s+and%s+)(%a+)%s+", separate):gsub("(,%s+)(%a+)%s+", separate)
+    end
+    for description in items:gmatch("[^\n]+") do
+        if hunt.grindTurning then
+            local name = groundItemName(description)
+            if description:match("%f[%a]coins?%s*$") then
+                if hunt.grindCoinsEnabled then hunt.groundCoins[#hunt.groundCoins + 1] = name end
+            elseif hunt.grindItemsEnabled and hunt.roomTitle == "Haunted House, Wet Bar" then
+                hunt.groundGear[#hunt.groundGear + 1] = name
+            end
+        else
+            local article, item = description:match("^%s*(%a+)%s+(.+)$")
+            if article == "a" or article == "an" or article == "some" then
+                local name, container, state, backpack = containerInfo(item)
+                local keyword = lootKeyword(item, hunt.collectDrops)
+                local trackedContainer
+                if container then
+                    for _, drop in ipairs(hunt.orkContainers) do
+                        if drop.keyword == container then trackedContainer = true; break end
+                    end
+                    if backpack or state == "broken" or hunt.discardedContainers[name] then
+                        hunt.ignoredContainerKeywords[container] = true
+                        removeQueuedPickup(container)
+                    end
+                end
+                if hunt.readingRoom and container then
+                    hunt.groundContainers[#hunt.groundContainers + 1] = {
+                        name = name, keyword = container, ignored = backpack or state == "broken",
+                    }
+                end
+                if keyword and not backpack and not trackedContainer and not hunt.ignoredContainerKeywords[keyword] then
+                    queuePickup(keyword)
+                end
+            end
+        end
+    end
+end
+
+local function handleDeath(line)
+    local dropped = line == "With a crash, everything it was carrying falls to the ground before you."
+    if not dropped and not (line:match("^The .+ falls apart%.$") or line:match("^But the .+ is dead!$")
+        or line:match("^The .+ just died%.$")
+        or line:match("^The .+ clatters into a pile of lifeless bones%.$")
+        or line:match("^The .+ writhes in great agony and is turned to dust!$")
+        or line:match("^The .+ calls out the name of .+ and falls to the ground in a heap%.$")
+        or line:match("^The .+ sags forward, its vacant gaze fixed on nothing as its body falls still%.$")
+        or line:match("^The .+ staggers and collapses in a heap, its blood staining the ground%.$")
+        or line:match("^The .+ lets out a guttural moan and crashes heavily to the ground%.$")
+        or line:match("^The .+ collapses to the ground a final time with a massive THUD%.$")) then return false end
+    hunt.rejectedTargets, hunt.stripTried, hunt.pickupTried = {}, {}, {}
+    hunt.collectDrops = hunt.lootEnabled and (hunt.collectDrops or dropped)
+    refreshTarget()
+    return true
+end
+
+local function observeReadiedWeapon(line)
+    local name = line:match("^The (.+) is now your ready weapon%.$")
+        or line:match("^You swing your (.-) at ")
+    if not name and hunt.lastAction == "check weapon" then
+        name = line:match("^%a+ (.-)%s+%b[]%s+%(right hand%)$")
+    end
+    if name then hunt.weaponKeyword = name:lower():match("%f[%a]([a-z][a-z0-9'-]*)$") end
+end
+
+local function diagnosisSeverity(condition, words)
+    for _, entry in ipairs(words) do
+        if condition:match("%f[%a]" .. entry[1] .. "%f[%A]") then return entry[2] end
+    end
+end
+
+local healthConditions = {
+    { "near death", 4 }, { "death's door", 4 }, { "critical", 4 }, { "dying", 4 },
+    { "very pale", 3 }, { "badly wounded", 3 }, { "in terrible shape", 3 }, { "pale", 1 },
+}
+local fatigueConditions = {
+    { "exhausted", 4 }, { "haggard", 4 }, { "drained", 3 }, { "very fatigued", 3 },
+    { "very tired", 2 }, { "fatigued", 2 },
+}
+
+local function observeDiagnosis(line, prompt)
+    local report = hunt.diagnosis
+    if not report or getEpoch() > report.deadline then return end
+    if prompt then
+        hunt.diagnosis = nil
+        releaseActionDelay()
+        return
+    end
+
+    local name = line:match("^You examine (" .. characterWord .. ") the .+%.%.%.$")
+    if name then
+        local key = normalized(name)
+        report.patient = report.groupmates[key] and { name = name, key = key, expires = report.expires } or nil
+        return
+    end
+
+    local patient = report.patient
+    if not patient then return end
+    local subject = line:match("^(%a+) ")
+    local description = line:lower()
+    if patient.woundLine then
+        description = patient.woundLine .. " " .. description
+    elseif subject ~= "She" and subject ~= "He" and subject ~= "They" and subject ~= "It" then
+        return
+    end
+    if not line:match("%.$") then
+        if #description <= 1024 then patient.woundLine = description else report.patient = nil end
+        return
+    end
+    patient.woundLine = nil
+    local condition = description:match("%f[%a]looks? (.+)") or description:match("%f[%a]appears? to be (.+)")
+    patient.heal = condition and diagnosisSeverity(condition, healthConditions)
+    patient.vigor = condition and diagnosisSeverity(condition, fatigueConditions)
+    hunt.diagnosedGroup[patient.key] = patient
+    report.patient = nil
+end
+
+local function rejectCrowdExit()
+    local movement = hunt.pendingDirection
+    if not movement or hunt.lastAction ~= "escape" then return false end
+    hunt.escapeTried[movement.direction] = true
+    hunt.pendingDirection = nil
+    hunt.needsLook, hunt.lookAfter = true, 0
+    releaseActionDelay()
+    return true
+end
+
+local function onOutput(line)
+    line = line:match("^[%s%c]*(.-)[%s%c]*$")
+    observeReadiedWeapon(line)
+    observeGroupPosture(line)
+    local delay = tonumber(line:match("^%[([%d.]+) sec%. delay%]$"))
+    if hunt.grindTurning then
+        observeRecovery(line, delay)
+        observeGrindAction(line, delay)
+        if line == "** Command Queue Cleared." then resyncGrindQueue(); return end
+    end
+    if delay then
+        hunt.textReadyAt = getEpoch() + delay + 0.25
+        if serverTimedActions[hunt.lastAction] then releaseActionDelay() end
+        return
+    end
+
+    local title = line:match("^%[([%a][^%]]*)%]$")
+    if title then onRoomTitle(title); return end
+
+    local players = line:match("^In the area is (%S.*)$") or line:match("^In the area are (%S.*)$")
+        or line:match("^In the room is (%S.*)$") or line:match("^In the room are (%S.*)$")
+    if players then
+        hunt.otherPlayers, hunt.sawOtherPlayer = true, true
+        if hunt.readingRoom then
+            local previous = hunt.playerList
+            hunt.playerList = previous and previous:gsub("%.$", "") .. ", " .. players or players
+        else
+            local names, resting, healers = parseRoomPlayers(players)
+            hunt.roomPlayers = names
+            hunt.roomHealers = healers or {}
+            if resting then hunt.restingRoomPlayers = resting end
+        end
+        return
+    end
+    if hunt.readingRoom and line:match("^It's too dark to see anything!") then
+        hunt.roomObscured = true
+    end
+
+    local exits = line:match("^Obvious paths:%s*(.*)$") or line:match("^Obvious exits:%s*(.*)$")
+    local prompt = line == ">" or line:match("^%[%d+%] %d+/%d+ hp, %d+/%d+ ftg >$")
+    if hunt.containerWork then observeContainerWork(line, prompt) end
+    observeDiagnosis(line, prompt)
+    if exits or prompt then
+        if hunt.rankRecovery and hunt.rankRecovery.reportRank then hunt.rankRecovery.reportRank = nil end
+        if hunt.readingRoom and not hunt.roomObscured then
+            hunt.otherPlayers = hunt.sawOtherPlayer
+            local names, resting, healers = parseRoomPlayers(hunt.playerList)
+            hunt.roomPlayers = names
+            hunt.roomHealers = healers or {}
+            if resting or not hunt.sawOtherPlayer then hunt.restingRoomPlayers = resting or {} end
+            if hunt.inScope then
+                if hunt.mobList or hunt.grindTurning then parseMobList(hunt.mobList or "") end
+                hunt.roomClear = hunt.livingMobCount == 0 and not hunt.unparsedMobList and not hunt.needsLook
+                if hunt.livingMobCount > 0 then
+                    hunt.diagnosedClearRoom, hunt.diagnosisAfterCombat = false, true
+                    hunt.finishedGroupRest = false
+                end
+            end
+        end
+        if exits and hunt.inScope then
+            local seen = {}
+            hunt.exits = {}
+            for token in exits:lower():gmatch("%S+") do
+                local direction = token:match("^([a-z]+)%*?[.,]?$")
+                direction = shortDirections[direction] or direction
+                if opposites[direction] and not seen[direction] then
+                    seen[direction] = true
+                    hunt.exits[#hunt.exits + 1] = direction
+                end
+            end
+        end
+        local pursuit = hunt.pursuit
+        if hunt.readingRoom and pursuit then
+            if pursuit.destination then
+                if hunt.targetDescription ~= pursuit.description then hunt.pursuit = nil end
+            elseif pursuit.departed or not hunt.roomClear then
+                hunt.pursuit = nil
+            end
+        end
+        hunt.readingRoom, hunt.mobList, hunt.playerList = false, nil, nil
+        return
+    end
+
+    if hunt.readingRoom and hunt.playerList and not hunt.playerList:match("%.$") then
+        if #hunt.playerList + #line <= 4096 then hunt.playerList = hunt.playerList .. " " .. line end
+        return
+    end
+
+    if not hunt.inScope then return end
+    if hunt.grindTurning then
+        local stripped = hunt.grindStrip and line:match("^You strip the (.+)'s body%.$")
+        local pickedUp = line:match("^You pick up (.+)%.$") or line:match("^.+ just picked up (.+)%.$")
+        local noRoom = line == "No room in your inventory for that object!"
+        local tooHeavy = line == "Hmmmph!  That's too heavy to lift right now!"
+        local missing = line:match('^I see no "(.+)" in the room!$')
+        if stripped and stripped:lower():gsub("^%d+%a+%s+", "") == hunt.grindStrip.name then
+            hunt.grindStrip.confirmed = true
+        end
+
+    if noRoom or (tooHeavy and hunt.pendingGearPickup) then
+            if not hunt.gearInventoryFull then
+                message(hunt.grindCoinsEnabled and "Inventory full. Collecting silver only."
+                    or "Inventory full. Item pickup paused.")
+            end
+            hunt.gearInventoryFull = true
+        elseif hunt.gearInventoryFull and (line:match("^You drop .+%.$") or line:match("^You place .+ within your .+%.$")
+            or line:lower():match("%f[%a]the merchant hands you .+ for .+%.$")) then
+            hunt.gearInventoryFull, hunt.skippedGear = false, {}
+            if hunt.grindItemsEnabled or hunt.grindCoinsEnabled then hunt.needsLook = true end
+        end
+
+        if pickedUp then
+            local name = groundItemName(pickedUp)
+            local items = name:match("%f[%a]coins?$") and hunt.groundCoins or hunt.groundGear
+            local matched = false
+            for index, item in ipairs(items) do
+                if item == name or (items == hunt.groundCoins and item:gsub("s$", "") == name:gsub("s$", "")) then
+                    table.remove(items, index)
+                    matched = true
+                    break
+                end
+            end
+            if line:match("^You pick up ") then
+                if hunt.pendingCoinPickup and items == hunt.groundCoins then
+                    hunt.pendingCoinPickup = nil
+                    if not matched and hunt.grindCoinsEnabled then hunt.needsLook = true end
+                    releaseActionDelay()
+                elseif hunt.pendingGearPickup then
+                    local pending = hunt.pendingGearPickup
+                    if name ~= pending.name then hunt.skippedGear[pending.name] = true end
+                    hunt.pendingGearPickup = nil
+                    if (not matched or name ~= pending.name) and hunt.grindItemsEnabled then hunt.needsLook = true end
+                    releaseActionDelay()
+                end
+            end
+        elseif hunt.pendingCoinPickup and (noRoom or tooHeavy or (missing and missing:match("coins?$"))) then
+            hunt.pendingCoinPickup, hunt.groundCoins = nil, {}
+            releaseActionDelay()
+        elseif hunt.pendingGearPickup and (noRoom or tooHeavy
+            or missing == hunt.pendingGearPickup.keyword) then
+            hunt.skippedGear[hunt.pendingGearPickup.name] = true
+            hunt.pendingGearPickup = nil
+            releaseActionDelay()
+        end
+    end
+    if line == "It's called TURN UNDEAD not TURN DEAD." and hunt.lastAction == "turn" then
+        local request = hunt.combatRequest
+        if request and request.awaiting then
+            request.awaiting = false
+            hunt.deadTurnCommands[request.identity] = request.target
+            refreshTarget()
+            releaseActionDelay()
+        end
+        return
+    end
+    confirmAttack(line)
+    targetAdvanced(line)
+    readTacticalRank(line)
+    if turnResult(line) then return end
+    if handleRankFailure(line) then return end
+    if handleFlee(line) then return end
+    if handleDeath(line) then return end
+
+    if line == "Just as you begin to attack, you suddenly lose all desire to engage in aggression for some reason!"
+        and (hunt.lastAction == "attack" or hunt.lastAction == "turn") then
+        local request = hunt.combatRequest
+        if request and request.identity then
+            request.awaiting = false
+            hunt.aggressionBlocked[request.identity] = true
+            refreshTarget()
+            releaseActionDelay()
+        end
+        hunt.pendingRuneCast = nil
+        return
+    end
+
+    if line == "You must stand up first!" or line == "You sit down."
+        or line == "You sit up." or line == "You are already seated!" or line == "You are seated." then
+        standing, sitting = false, true
+        hunt.lyingDown = false
+        if hunt.lastAction == "sit" and line ~= "You must stand up first!" then releaseActionDelay() end
+    elseif line == "You stand up." or line == "You are already standing!" then
+        standing, sitting = true, false
+        hunt.lyingDown = false
+        if hunt.lastAction == "stand" then releaseActionDelay() end
+    elseif line == "Target is not injured." and hunt.lastAction == "treat"
+        and characterProfile(normalized(hunt.character)).dragonRecovery then
+        local data = vitals()
+        hunt.noTreatInjuryHP = tonumber(data.hp)
+        releaseActionDelay()
+    elseif line == "You lie down." or line == "You settle in to rest." or line == "You are already resting!" then
+        standing, sitting, hunt.lyingDown = false, false, true
+    elseif line == "You are startled out of your rest!" then
+        refreshTarget()
+    elseif line == "You're too close." then
+        if hunt.target then hunt.rangeCommand = "advance 1" end
+    elseif line:match("^You retreat %d+ UDs? to the rear!") or line:match("^You advance another %d+ UDs?!") then
+        if hunt.lastAction == "range" and hunt.rankRecovery then releaseRankDelay() end
+        hunt.rankRecovery = nil
+    elseif line == "You cannot move in that direction." and hunt.pendingDirection then
+        if rejectCrowdExit() then return end
+        hunt.pendingDirection = nil
+        if hunt.lastAction == "chase" then hunt.pursuit = nil end
+        if hunt.lastAction == "walk" then
+            hunt.walk = false
+            message("Auto-walk paused after a blocked exit.")
+        end
+    elseif line == "I don't see what you are referring to."
+        or (line == "This power only works against undead." and hunt.lastAction == "turn") then
+        -- A fresh room view can select a new mob before the old command fails.
+        local request = hunt.combatRequest
+        if (hunt.lastAction == "attack" or hunt.lastAction == "range" or hunt.lastAction == "turn")
+            and request and request.awaiting and hunt.target and request.identity == hunt.targetIdentity then
+            request.awaiting = false
+            if hunt.grindTurning and line == "This power only works against undead." then
+                hunt.notTurnable[hunt.targetDescription] = true
+            end
+            hunt.rejectedTargets[hunt.target] = getEpoch() + settings.targetRetryDelay
+            refreshTarget()
+            releaseActionDelay()
+        end
+    elseif hunt.lastAction == "pickup" and (line:match('^I see no ".+" in the room!$')
+        or line == "Hmmmph!  That's too heavy to lift right now!") then
+        releaseActionDelay()
+    elseif line:match("^You pick up ") then
+        local item = line:match("^You pick up .+ (%a+)%.?$")
+        if item == "mace" or item == "spear" then hunt.fatigueWeaponAttempt = 0 end
+        if hunt.lastAction == "pickup" then
+            -- Drain the known loot before checking for another stack of the same type.
+            hunt.pickupTried[hunt.lastKey] = nil
+            hunt.checkLoot = hunt.lootEnabled
+            releaseActionDelay()
+        end
+    elseif line:match("^The .+ turns to dust%.$") then
+        if hunt.grindTurning then
+            local attempt = hunt.grindStrip
+            local name = line:match("^The (.+) turns to dust%.$"):lower():gsub("^%d+%a+%s+", "")
+            if not attempt or not attempt.confirmed or attempt.name ~= name then return end
+            local corpses = hunt.skeletonCorpses[name] or {}
+            for slot, corpse in ipairs(corpses) do
+                if corpse == attempt then table.remove(corpses, slot); break end
+            end
+            hunt.grindStrip = nil
+            if hunt.grindAction and hunt.grindAction.kind == "strip" then hunt.grindAction = nil end
+        elseif hunt.lastAction == "strip" then
+            hunt.stripTried = {}
+        else
+            return
+        end
+        refreshTarget()
+        if hunt.lastAction == "strip" then releaseActionDelay() end
+    elseif line:match("^[%a%d].+ just %a+ in .+!$")
+        or line:match("^An? .+ enters, following .+%.$")
+        or line:match("^An? .+ leaps from the shadows!")
+        or (not hunt.target and hunt.roomClear and (line:match("^The .+ at you!$")
+            or line:match("^Your .+ takes %d+ points? of .+ damage!$"))) then
+        hunt.rejectedTargets = {}
+        refreshTarget()
+    end
+
+    scanLoot(line)
+    if not hunt.readingRoom then return end
+    local list = line:match("^You see (the %d+%a+ .+)$")
+    if list then
+        hunt.mobList = hunt.mobList and hunt.mobList:gsub("%.$", "") .. ", " .. list or list
+    elseif hunt.mobList and hunt.mobList:sub(-1) ~= "." then
+        if #hunt.mobList + #line <= 4096 then
+            hunt.mobList = hunt.mobList .. " " .. line
+        else
+            hunt.unparsedMobList = true
+        end
+    end
+end
+
+function hunt.stop(reason)
+    if not hunt.running then return end
+    hunt.running = false
+    hunt.grindTurning = false
+    hunt.sharedRoom, hunt.shareAll = nil, false
+    if hunt.timer then killTimer(hunt.timer) end
+    hunt.timer = nil
+    for _, name in ipairs(hunt.paused) do enableTrigger(name) end
+    hunt.paused = {}
+    setTarget(nil)
+    message(reason or "Stopped.")
+end
+
+local function lookRoom(now)
+    hunt.needsLook, hunt.roomClear, hunt.lookDeadline = false, false, now + 3
+    issue("look", 1, "look")
+end
+
+local function stripCorpse()
+    local corpse = hunt.corpse
+    hunt.corpse = nil
+    if hunt.grindTurning then
+        local attempt = hunt.grindCorpse
+        hunt.skeletonCorpses[attempt.name][attempt.slot] = attempt
+        hunt.grindStrip, hunt.grindCorpse = attempt, nil
+    else
+        hunt.stripTried[corpse] = true
+        if hunt.itemsEnabled and (corpse == "ork" or corpse:match(" ork$")) then
+            local present = {}
+            for _, item in ipairs(hunt.groundContainers) do present[item.keyword] = true end
+            hunt.freshOrkDrops = { onGround = present }
+        end
+    end
+    issue("strip " .. corpse, 5.25, "strip", corpse)
+    hunt.needsLook = true
+end
+
+local function lootOrkContainer(now, beforeLook)
+    if not hunt.itemsEnabled then return false end
+    local work = hunt.containerWork
+    if work and work.waiting then
+        if now < work.waiting then return true end
+        hunt.containerWork, work = nil, nil
+        if #hunt.orkContainers > 0 and not beforeLook then
+            lookRoom(now)
+            return true
+        end
+    end
+    if not work and beforeLook and hunt.freshOrkDrops and not hunt.freshOrkDrops.checked then
+        local fresh = hunt.freshOrkDrops
+        local drop = hunt.orkContainers[1]
+        if drop and not fresh.onGround[drop.keyword] then
+            table.remove(hunt.orkContainers, 1)
+            drop.stage, drop.count, drop.matches, drop.coinTakes = "get", 0, 0, 0
+            drop.groundSelector = drop.keyword
+            work, hunt.containerWork = drop, drop
+            fresh.checked = true
+        end
+    end
+    while not work and not beforeLook and #hunt.orkContainers > 0 do
+        local drop = table.remove(hunt.orkContainers, 1)
+        local index
+        local count, matches = 0, 0
+        for _, item in ipairs(hunt.groundContainers) do
+            if item.keyword == drop.keyword then
+                count = count + 1
+                if item.name == drop.name and not item.ignored then
+                    index, matches = count, matches + 1
+                end
+            end
+        end
+        if matches == 1 then
+            drop.stage, drop.count, drop.matches, drop.coinTakes = "get", 0, 0, 0
+            drop.groundSelector = index == 1 and drop.keyword or index .. " " .. drop.keyword
+            work, hunt.containerWork = drop, drop
+        end
+    end
+    if not work then return false end
+
+    local stage = work.stage
+    local command
+    if stage == "get" then command = "get " .. work.groundSelector
+    elseif stage == "inventory" then command = "inventory"
+    elseif stage == "coins" then command = "get coin from " .. work.selector
+    elseif stage == "discard" then
+        local data = vitals()
+        work.drop = work.drop or data.weapon_readied ~= false
+        command = (work.drop and "drop " or "throw ") .. work.selector
+        hunt.discardedContainers[work.name] = true
+    else command = stage .. " " .. work.selector end
+    work.waiting = now + (stage == "inventory" and 5 or 4)
+    issue(command, 1.25, "container loot", work.keyword)
+    return true
+end
+
+local function lootNext(now)
+    if not hunt.lootEnabled then return false end
+    if lootOrkContainer(now) then return true end
+    if hunt.corpse then stripCorpse(); return true end
+    for _, keyword in ipairs(pickupOrder) do
+        if hunt.loot[keyword] then
+            hunt.loot[keyword], hunt.pickupTried[keyword] = nil, true
+            issue("get " .. keyword, 1.25, "pickup", keyword)
+            return true
+        end
+    end
+    local keyword = table.remove(hunt.lootOrder, 1)
+    if keyword then
+        hunt.loot[keyword], hunt.pickupTried[keyword] = nil, true
+        issue("get " .. keyword, 1.25, "pickup", keyword)
+        return true
+    end
+    if hunt.checkLoot then
+        hunt.checkLoot = false
+        lookRoom(now)
+        return true
+    end
+    hunt.collectDrops = false
+    return false
+end
+
+local function grindLootNext(now)
+    if hunt.pendingCoinPickup then
+        if now < hunt.pendingCoinPickup then return true end
+        hunt.pendingCoinPickup, hunt.groundCoins = nil, {}
+    end
+    local pendingGear = hunt.pendingGearPickup
+    if pendingGear then
+        if now < pendingGear.deadline then return true end
+        hunt.skippedGear[pendingGear.name], hunt.pendingGearPickup = true, nil
+    end
+    if hunt.grindStripEnabled and hunt.corpse then stripCorpse(); return true end
+    if hunt.grindCoinsEnabled and hunt.skeletonRoom then
+        for index, coin in ipairs(hunt.groundCoins) do
+            if not hunt.gearInventoryFull or coin:match("^silver coins?$") then
+                local selector = index == 1 and "coin" or index .. " coin"
+                hunt.pendingCoinPickup = now + 3
+                issue("get " .. selector, 1.25, "coin pickup")
+                return true
+            end
+        end
+    end
+
+    if not hunt.grindItemsEnabled or hunt.gearInventoryFull then return false end
+    for _, name in ipairs(grindGearOrder) do
+        local keyword = objectKeywords[name]
+        if not hunt.skippedGear[name] then
+            local ordinal = 0
+            for _, item in ipairs(hunt.groundGear) do
+                -- Count competing ground objects with the same keyword, such as bamboo armor.
+                if item == name or lootKeyword(item, true) == keyword then ordinal = ordinal + 1 end
+                if item == name then
+                    local selector = ordinal == 1 and keyword or ordinal .. " " .. keyword
+                    hunt.pendingGearPickup = { name = name, deadline = now + 4, keyword = keyword }
+                    issue("get " .. selector, 1.25, "gear pickup")
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local ensureRighteousGlobe
+
+local function move(direction, kind)
+    hunt.pendingDirection, hunt.exits = { direction = direction, room = hunt.room }, {}
+    hunt.roomClear = false
+    issue(direction, 2, kind)
+end
+
+local function chaseNext()
+    local party = currentParty()
+    if (party and party.leader) or seatedGroupmate() then return end
+    local pursuit = hunt.pursuit
+    if not pursuit or pursuit.departed or pursuit.origin ~= hunt.room or not hunt.roomClear then return end
+
+    for _, direction in ipairs(hunt.exits) do
+        if direction == pursuit.direction and canUseExit(direction) then
+            if sitting == true or hunt.lyingDown then
+                issue("stand", 2, "stand")
+                return true
+            end
+            if ensureRighteousGlobe() then return true end
+            pursuit.departed = true
+            hunt.needsLook, hunt.lookAfter = true, 0
+            move(direction, "chase")
+            return true
+        end
+    end
+    hunt.pursuit = nil
+end
+
+local function walkNext(occupied)
+    if not hunt.walk or (not occupied and not hunt.roomClear and not hunt.walkPastBlocked) or #hunt.exits == 0 then return end
+    local party = currentParty()
+    if (party and party.leader) or seatedGroupmate() then return end
+    if sitting == true or hunt.lyingDown then
+        if not occupied then issue("stand", 2, "stand") end
+        return
+    end
+    local choices = {}
+    local back, fallback = opposites[hunt.lastDirection], nil
+    for _, direction in ipairs(hunt.exits) do
+        if canUseExit(direction) then
+            if direction == back then fallback = direction else choices[#choices + 1] = direction end
+        end
+    end
+    local direction = #choices > 0 and choices[math.random(#choices)] or fallback
+    if direction and (occupied or not ensureRighteousGlobe()) then move(direction, "walk") end
+end
+
+local function backOutOfCrowd(now)
+    if not hunt.crowdEscape then
+        hunt.crowdEscape = true
+        hunt.pursuit = nil
+        message(hunt.livingMobCount .. " living mobs and no group healer. Backing out or waiting for a safe exit.")
+    end
+    if hunt.room then hunt.crowdedRooms[hunt.room] = now + 60 end
+    local party = currentParty()
+    if (party and party.leader) or seatedGroupmate() then return end
+
+    local back = opposites[hunt.lastDirection]
+    local escape
+    for _, direction in ipairs(hunt.exits) do
+        if not hunt.escapeTried[direction] and canUseExit(direction) then
+            escape = escape or direction
+            if direction == back then escape = direction; break end
+        end
+    end
+    if not escape then return end
+    if sitting == true or hunt.lyingDown then
+        issue("stand", 2, "stand")
+    else
+        move(escape, "escape")
+    end
+end
+
+local function requestCorridors(now)
+    if now >= hunt.nextCorridorCheck then
+        hunt.nextCorridorCheck = now + 30
+        issue("info runespells", 2, "corridors")
+        return true
+    end
+    return now < hunt.nextCorridorCheck - 20
+end
+
+local function runeSupply(name, state, now)
+    local stamp = state and state.runes_read_at
+    if type(stamp) == "number" and stamp ~= hunt.runeHudStamp then
+        hunt.runeHudStamp = stamp
+        local counts = {}
+        for _, item in ipairs((state.runes or {}).items or {}) do
+            if type(item.name) == "string" and type(item.remaining) == "number" then
+                counts[runeKey(item.name)] = item.remaining
+            end
+        end
+        if not hunt.runeReadAt or stamp > math.floor(hunt.runeReadAt) then
+            saveRuneCounts(name, counts)
+            hunt.runeReadAt = stamp
+        end
+    end
+    local counts = hunt.runeCharacter == name and hunt.runeCounts or nil
+    if counts and hunt.runeReadAt and now - hunt.runeReadAt < settings.runeRefreshInterval then return counts end
+    if now >= (hunt.nextRuneCheck or 0) then
+        hunt.nextRuneCheck, hunt.runeCheckUntil = now + settings.runeRefreshInterval, now + 3
+        issue("info magick", 1, "runes")
+        return counts, true
+    end
+    return counts, now < (hunt.runeCheckUntil or 0)
+end
+
+local function requestSpellcastingLevel(now)
+    if now >= hunt.nextSkillCheck then
+        hunt.nextSkillCheck = now + 30
+        issue("skill", 1, "skill")
+        return true
+    end
+    return now < hunt.nextSkillCheck - 27
+end
+
+local function requestDragonStage(name, state, now)
+    local _, race, path = characterIdentity(name, state)
+    if race ~= "dragon" or path ~= "" then return false end
+    if now >= hunt.nextDragonCheck then
+        hunt.nextDragonCheck = now + 30
+        issue("info", 1, "dragon stage")
+        return true
+    end
+    return now < hunt.nextDragonCheck - 27
+end
+
+-- A cast request alone does not confirm that the protection is up.
+ensureRighteousGlobe = function()
+    if hunt.grindTurning then return false end
+    local data, name = vitals()
+    if not hunt.canTurn or data.weapon_readied ~= false then return false end
+    local nameKey = normalized(name)
+    local globe = hunt.righteousGlobe
+    if not globe or globe.character ~= nameKey then
+        globe = { character = nameKey }
+        hunt.righteousGlobe = globe
+    end
+    if globe.active then return false end
+
+    local now = getEpoch()
+    if globe.pendingUntil then
+        if now < globe.pendingUntil then return true end
+        globe.pendingUntil = nil
+        if hunt.pendingRuneCast and hunt.pendingRuneCast.kind == "globe" then hunt.pendingRuneCast = nil end
+    end
+    if globe.retryAt and now < globe.retryAt then return false end
+
+    local state = characterHud(nameKey)
+    local _, _, _, subclass = characterProfile(nameKey, state)
+    if subclass == "" then
+        if not preparedCorridors(nameKey, state) then return requestCorridors(now) end
+        return false
+    end
+    if subclass ~= "cleric/heart" then return false end
+    local level = spellcastingLevel(nameKey, state)
+    if not level then return requestSpellcastingLevel(now) end
+    local record = spellsByName["righteous globe"][1]
+    if not level or level < record.level or (tonumber(data.fatigue) or 0) < record.cost then return false end
+    local prepared = preparedCorridors(nameKey, state)
+    if not prepared then return requestCorridors(now) end
+    if characterDeity(nameKey, state) == "" then
+        if now >= (hunt.nextReligionCheck or 0) then
+            hunt.nextReligionCheck = now + 30
+            issue("info religion", 1, "religion")
+            return true
+        end
+        return false
+    end
+    if not spellEligibility(nameKey, state, level, prepared)(record) then return false end
+    for _, item in ipairs(prepared) do
+        local slot = validSlot(item.number)
+        if slot and normalized(item.name) == record.name then
+            local counts, waiting = runeSupply(nameKey, state, now)
+            if waiting then return true end
+            if not runesAvailable(record, counts) then return false end
+            local delay = record.delay + 0.25
+            globe.pendingUntil = now + delay + settings.globeReplyGrace
+            globe.retryAt = globe.pendingUntil + settings.globeRetryDelay
+            invokeSpell({ slot = slot, delay = delay, record = record }, name, "globe")
+            return true
+        end
+    end
+    return false
+end
+
+local function recoverySpell(name, preferred, kind, now)
+    local state = characterHud(name)
+    local level = spellcastingLevel(name, state)
+    if not level then return nil, requestSpellcastingLevel(now) end
+    if requestDragonStage(name, state, now) then return nil, true end
+    local prepared = preparedCorridors(name, state)
+    if not prepared then return nil, requestCorridors(now) end
+    local counts, waiting = runeSupply(name, state, now)
+    if waiting then return nil, true end
+    if not counts then return end
+    local minimumWeaves = hunt.grindTurning and kind == "vigor" and 1 or settings.reserveWeaves
+    local eligible = spellEligibility(name, state, level, prepared)
+    local effect = kind == "heal" and 19 or 21
+    local best
+    for _, item in ipairs(prepared) do
+        local slot = validSlot(item.number)
+        if slot then
+            for _, record in ipairs(spellsByName[normalized(item.name)] or {}) do
+                if (record.event == effect or record.secondaryEvent == effect)
+                    and not record.harmful and eligible(record) and runesAvailable(record, counts, minimumWeaves) then
+                    local delay = math.max(record.delay or 0, 3) + 0.25
+                    if record.name == preferred then return { slot = slot, delay = delay, record = record } end
+                    local average = expectedDamage(record, level)
+                    if not best or average > best.average or (average == best.average and delay < best.delay) then
+                        best = { slot = slot, delay = delay, record = record, average = average }
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function nextGroupPatient(groupmates, kind, now)
+    local chosen
+    for key, patient in pairs(hunt.diagnosedGroup) do
+        if groupmates[key] and patient.expires > now and patient[kind]
+            and now >= (hunt.groupSpellRetry[kind][key] or 0)
+            and (not chosen or patient[kind] > chosen[kind] or (patient[kind] == chosen[kind] and key < chosen.key)) then
+            chosen = patient
+        end
+    end
+    return chosen
+end
+
+local function careForGroup(groupmates, name, profile, canCast, now)
+    if hunt.diagnosis and now < hunt.diagnosis.deadline then return true end
+    hunt.diagnosis = nil
+
+    if canCast then
+        for _, kind in ipairs({ "heal", "vigor" }) do
+            local patient = nextGroupPatient(groupmates, kind, now)
+            if patient then
+                local spell, waiting = recoverySpell(name, profile[kind], kind, now)
+                if waiting then return true end
+                if spell then
+                    hunt.groupSpellRetry[kind][patient.key] = now + settings.spellRetry
+                    invokeSpell(spell, patient.name, kind, nil, patient)
+                    patient[kind] = nil
+                    return true
+                end
+            end
+        end
+    end
+
+    local firstClear = hunt.roomClear and hunt.diagnosisAfterCombat and not hunt.diagnosedClearRoom
+    local interval = hunt.roomClear and settings.quietDiagnosisInterval or settings.groupDiagnosisInterval
+    if firstClear or not hunt.lastDiagnosisAt or now - hunt.lastDiagnosisAt >= interval then
+        if hunt.roomClear then hunt.diagnosedClearRoom, hunt.diagnosisAfterCombat = true, false end
+        hunt.lastDiagnosisAt = now
+        hunt.diagnosedGroup = {}
+        hunt.diagnosis = { groupmates = groupmates, deadline = now + settings.diagnosisReplyTimeout,
+            expires = now + settings.spellRetry }
+        issue("diag all", 0.75, "diagnose")
+        return true
+    end
+    return false
+end
+
+local function treatAfterCombat(name, needsTreatment, isDragon)
+    if not hunt.roomClear or not needsTreatment then
+        if hunt.treating then
+            if sitting == true or hunt.lyingDown then issue("stand", 2, "stand"); return true end
+            hunt.treating = false
+        end
+        return false
+    end
+
+    if not hunt.treating and isDragon then
+        message(hunt.treatingWithGroup and "Group is resting. Treating to full HP."
+            or "Room clear. Treating to 80% HP.")
+    end
+    hunt.treating = true
+    if sitting ~= true then
+        issue("sit", 2, "sit")
+    else
+        issue("treat " .. name, 7.25, "treat")
+    end
+    return true
+end
+
+local function switchWeaponWhenTired(energy, readied)
+    local low = energy and energy < settings.weaponBelow
+    local attempt = hunt.fatigueWeaponAttempt
+    local fallback = hunt.fatigueFallback
+    if fallback and (fallback.removing or (energy and energy > settings.restoreStyleAbove)) then
+        if not fallback.unarmed or readied == false then
+            hunt.setWset(fallback.mode)
+        elseif readied == true and not fallback.removeFailed then
+            if hunt.weaponKeyword and not fallback.removing then
+                fallback.removing = true
+                issue("remove " .. hunt.weaponKeyword, 3.5, "remove weapon")
+                return true
+            end
+            if not hunt.weaponKeyword and not fallback.checkedInventory then
+                fallback.checkedInventory = true
+                issue("inventory", 2, "check weapon")
+                return true
+            end
+            fallback.removing, fallback.removeFailed = false, true
+            message("Could not confirm the weapon was removed. Keeping weapon mode.")
+        end
+        return false
+    end
+    if readied == true then
+        hunt.fatigueWeaponAttempt = 0
+        local mode = selectedStyle()
+        if (low or (attempt > 0 and attempt <= #fatigueWeapons)) and mode ~= "weapon" then
+            if mode == "auto" then mode = attempt > 0 and "claws" or "auto" end
+            hunt.setWset("weapon")
+            hunt.fatigueFallback = { mode = mode, unarmed = mode == "claws" or mode == "spells" }
+        end
+        return false
+    end
+    if not low then
+        hunt.fatigueWeaponAttempt = 0
+        return false
+    end
+    if readied ~= false then return false end
+
+    attempt = attempt + 1
+    local keyword = fatigueWeapons[attempt]
+    if keyword then
+        if sitting == true or hunt.lyingDown then
+            issue("stand", 2, "stand")
+        else
+            hunt.fatigueWeaponAttempt = attempt
+            issue("ready " .. keyword, 3.5, "ready weapon")
+        end
+        return true
+    end
+    if attempt == #fatigueWeapons + 1 then
+        hunt.fatigueWeaponAttempt = attempt
+        message("Could not ready a mace or spear. Keeping the current attack style.")
+    end
+    return false
+end
+
+local function chooseAttackSpell(name)
+    local state, controller = characterHud(name)
+    local level = spellcastingLevel(name, state)
+    local prepared = preparedCorridors(name, state)
+    local now = getEpoch()
+    if not level then return nil, requestSpellcastingLevel(now) end
+    if requestDragonStage(name, state, now) then return nil, true end
+    if not prepared then
+        return nil, requestCorridors(now)
+    end
+    local counts, waiting = runeSupply(name, state, now)
+    if waiting then return nil, true end
+    if not counts then return end
+    local isUndead = hunt.targetDescription and classifiedUndead(hunt.targetDescription, hunt.highlightKeyword)
+    local ranged, touch, holyWater = bestSpells(name, state, level, prepared, counts, isUndead)
+    if holyWater then return holyWater, false end
+    local chosen = ranged
+    if touch and (not ranged or touch.average > ranged.average) then
+        local sameRank, pending = sameTacticalRank(controller)
+        if sameRank then
+            chosen = touch
+        elseif sameRank == nil and controller and not pending and now >= hunt.nextTacticalCheck then
+            hunt.nextTacticalCheck = now + 12
+            issue("tac", 1, "tactical")
+            return nil, true
+        elseif sameRank == nil and pending and not ranged then
+            return nil, true
+        end
+    end
+    return chosen, false
+end
+
+local function needsTurn()
+    return turningEnabled() and hunt.targetIsUndead
+        and (hunt.immobilizedTarget ~= hunt.targetIdentity or (hunt.grindTurning and not hunt.grindAttackEnabled))
+end
+
+local function attackNext(readied)
+    if needsTurn() then
+        if ensureRighteousGlobe() then return end
+        hunt.pendingTurn = hunt.targetIdentity
+        issue("turn " .. hunt.target, 5.25, "turn", hunt.targetIdentity)
+        return
+    end
+    if hunt.grindTurning and not hunt.grindAttackEnabled then return end
+
+    local style = effectiveStyle(selectedStyle(), readied)
+    local name = normalized(hunt.character)
+    if style == "spells" then
+        local profile = characterProfile(name)
+        local spell, waiting = chooseAttackSpell(name)
+        if waiting then return end
+        if spell then
+            invokeSpell(spell, hunt.target, "attack", hunt.targetIdentity)
+            return
+        end
+        style = profile.melee or "claws"
+    end
+    local verb = attackVerbs[style]
+    if not verb then return end
+
+    -- Match the player profile's missile setup while keeping both sends paced.
+    if verb == "fire" and hunt.lastAction ~= "nock" then
+        issue("nock dart", 1, "nock")
+        return
+    end
+    issue(verb .. " " .. hunt.target, 4.5, "attack", hunt.targetIdentity)
+end
+
+local function tick()
+    if not hunt.running then return end
+
+    local data, name = vitals()
+    if name ~= hunt.character then hunt.stop("Character changed."); return end
+    local hp, hpMax = tonumber(data.hp), tonumber(data.hp_max)
+    local fatigue, fatigueMax = tonumber(data.fatigue), tonumber(data.fatigue_max)
+    if not hp or not hpMax or hpMax <= 0 then return end
+    if hp <= 0 then
+        hunt.righteousGlobe = nil
+        hunt.stop("HP reached zero.")
+        return
+    end
+
+    onRoomChange()
+    if nestRestricted() and not nestExits[hunt.room] then return end
+    local now = getEpoch()
+    if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt) then return end
+    if hunt.lastAction == "escape" and hunt.pendingDirection then rejectCrowdExit() end
+    local queueReply = hunt.recoveryQueueReply
+    if queueReply then
+        if now >= queueReply.deadline and not queueReply.warned then
+            queueReply.warned = true
+            message("Queue clear was not confirmed. Use q c to resync GrindTurning.")
+        end
+        return
+    end
+    if hunt.grindTurning and waitingForRecovery(now, hp) then return end
+    if hunt.readingRoom then return end
+    if hunt.grindAction then
+        if now < hunt.grindAction.deadline and hp / hpMax >= 0.40 and not hunt.recovering then return end
+        hunt.grindAction = nil
+    end
+    local occupied, groupmates, groupHealerPresent = roomOccupied()
+    local withGroup = groupmates and next(groupmates) ~= nil
+    if not hunt.grindTurning and hunt.inScope and not hunt.needsLook and not hunt.lookDeadline
+        and withGroup and not hunt.canTurn and not groupHealerPresent and hunt.livingMobCount > 3 then
+        backOutOfCrowd(now)
+        return
+    end
+    if occupied then
+        hunt.pursuit = nil
+        if not hunt.grindTurning and hunt.inScope and not hunt.needsLook then walkNext(true) end
+        return
+    end
+
+    local report = hunt.recoveryHealth
+    if report and hp == report.gmcpHP and report.hpMax > 0 then hp, hpMax = report.hp, report.hpMax end
+    local health = hp / hpMax
+    local energy = fatigue and fatigueMax and fatigueMax > 0 and fatigue / fatigueMax
+    local canCast = data.weapon_readied == false
+    local nameKey = normalized(name)
+    local profile = characterProfile(nameKey)
+    local cleric = hunt.canTurn
+    local grindTurning = hunt.grindTurning
+    local canLoot = not grindTurning and (not withGroup or hunt.roomClear)
+    local isDragon = profile.dragonRecovery
+    local canRecoverWithSpells = cleric or isDragon
+    local sitBelow = grindTurning and 0.40 or settings.sitBelow
+    local useLayHands = profile.layHands or (grindTurning and cleric)
+    local recoverBeforeLook = grindTurning and hunt.inScope and useLayHands
+        and (hunt.recovering or health < sitBelow)
+
+    if hunt.lookDeadline then
+        if now < hunt.lookDeadline then return end
+        hunt.lookDeadline, hunt.needsLook = nil, true
+    end
+    if not hunt.target and hunt.retryTargetAt and now >= hunt.retryTargetAt then
+        hunt.retryTargetAt, hunt.needsLook = nil, true
+    end
+    local fresh = hunt.freshOrkDrops
+    if canLoot and hunt.itemsEnabled and hunt.inScope and fresh
+        and (hunt.containerWork or (fresh.confirmed and not fresh.checked and hunt.orkContainers[1]
+            and not fresh.onGround[hunt.orkContainers[1].keyword])) then
+        if lootOrkContainer(now, true) then return end
+    end
+    if hunt.needsLook and not recoverBeforeLook then
+        if now < hunt.lookAfter then return end
+        lookRoom(now)
+        return
+    end
+    if not hunt.inScope then return end
+
+    if hunt.crowdEscape then
+        hunt.crowdEscape, hunt.escapeTried = nil, {}
+        if hunt.room then hunt.crowdedRooms[hunt.room] = nil end
+    end
+
+    if canLoot and lootNext(now) then return end
+    local groupHealer = not grindTurning and profile.groupHealer and cleric and withGroup
+    if not grindTurning and not groupHealer and (not isDragon or hunt.target) then
+        if switchWeaponWhenTired(energy, data.weapon_readied) then return end
+        if not isDragon and chaseNext() then return end
+    end
+
+    if isDragon and hunt.treatingWithGroup and (hunt.target or not seatedGroupmate()) then
+        if sitting == true or hunt.lyingDown then
+            issue("stand", 2, "stand")
+            return
+        end
+        hunt.treatingWithGroup, hunt.treating, hunt.finishedGroupRest = false, false, not hunt.target
+    end
+
+    if not grindTurning and not isDragon and hunt.target and canCast and canRecoverWithSpells
+        and energy and energy < settings.vigorBelow then
+        hunt.recoveringFatigue = true
+    end
+    if (grindTurning or hunt.target) and cleric and useLayHands and health < sitBelow and not hunt.recovering then
+        hunt.recovering = true
+        if grindTurning then
+            hunt.immobilizedTarget, hunt.pendingTurn, hunt.rankRecovery, hunt.rangeCommand = nil, nil, nil, nil
+            message("GrindTurning is recovering with Lay Hands until 80% HP.")
+        else
+            message(string.format("Recovering seated until over %g%% HP.", settings.resumeAt * 100))
+        end
+    end
+
+    if cleric and hunt.recovering then
+        if health > settings.resumeAt or (grindTurning and health >= settings.resumeAt) then
+            if standing ~= true or sitting == true then
+                issue("stand", 2, "stand")
+                return
+            end
+            hunt.recovering = false
+            if grindTurning then hunt.immobilizedTarget, hunt.pendingTurn = nil, nil end
+        elseif sitting ~= true then
+            issue("sit", 2, "sit")
+            return
+        else
+            hunt.recoveryHealth = nil
+            issue("lay hands on " .. name, 5.5, "lay hands")
+            return
+        end
+    end
+
+    if hunt.needsLook then return end
+    if grindTurning and grindLootNext(now) then return end
+    local canEngage = not grindTurning or hunt.grindAttackEnabled or needsTurn()
+    local recovery = hunt.rankRecovery
+    if canEngage and recovery and recovery.identity == hunt.targetIdentity and recovery.required then
+        if ensureRighteousGlobe() then return end
+        local direction = recovery.required
+        recovery.followedDirections[direction] = true
+        recovery.tried, recovery.pending, recovery.required = direction, nil, nil
+        issue(direction .. " " .. hunt.target, settings.rangeReplyTimeout, "range", hunt.targetIdentity)
+        return
+    end
+
+    if groupHealer then
+        if careForGroup(groupmates, nameKey, profile, canCast, now) then return end
+        if chaseNext() then return end
+    end
+
+    if isDragon then
+        if hunt.noTreatInjuryHP and hp < hunt.noTreatInjuryHP then hunt.noTreatInjuryHP = nil end
+        if hunt.roomClear and seatedGroupmate() then
+            hunt.treatingWithGroup = true
+            if health < 1 and not hunt.noTreatInjuryHP and treatAfterCombat(name, true, true) then return end
+        elseif treatAfterCombat(name, health < settings.resumeAt and not hunt.noTreatInjuryHP
+            and not hunt.finishedGroupRest, true) then
+            return
+        end
+    elseif profile.treatAfterFight and treatAfterCombat(name, health <= settings.emptyRoomGoal) then
+        return
+    end
+
+    if not hunt.target then
+        hunt.recoveringFatigue = false
+        if not grindTurning and hunt.roomClear and canCast and cleric and health <= settings.emptyRoomGoal then
+            local spell, waiting = recoverySpell(nameKey, profile.heal, "heal", now)
+            if waiting then return end
+            if spell then
+                if now >= hunt.nextHeal then
+                    hunt.nextHeal = now + settings.spellRetry
+                    invokeSpell(spell, name, "heal")
+                end
+                return
+            end
+        end
+    elseif sitting == true or hunt.lyingDown then
+        issue("stand", 2, "stand")
+        return
+    end
+
+    local vigorGoal = (grindTurning or isDragon) and settings.vigorBelow or (hunt.recoveringFatigue and settings.resumeAt
+        or (not hunt.target and hunt.roomClear and settings.emptyRoomGoal))
+    local needsVigor = energy and vigorGoal and (energy < vigorGoal or (grindTurning and energy == vigorGoal))
+    if canCast and canRecoverWithSpells and needsVigor
+        and (not (grindTurning or isDragon) or now >= hunt.nextVigor) then
+        local spell, waiting = recoverySpell(nameKey, profile.vigor, "vigor", now)
+        if waiting then return end
+        if spell then
+            if now >= hunt.nextVigor then
+                hunt.nextVigor = now + settings.spellRetry
+                invokeSpell(spell, name, "vigor")
+                return
+            end
+            if not grindTurning then return end
+        end
+    end
+    hunt.recoveringFatigue = false
+
+    if not hunt.target then
+        if isDragon and chaseNext() then return end
+        if not grindTurning then walkNext() end
+        return
+    end
+    if not canEngage then return end
+
+    if recovery and recovery.identity == hunt.targetIdentity and (recovery.tried == "retry" or recovery.tried == "both") then
+        hunt.rankRecovery = nil
+        attackNext(data.weapon_readied)
+    elseif recovery and recovery.identity == hunt.targetIdentity and recovery.pending == "tac" then
+        recovery.tried, recovery.pending, recovery.tacDeadline = "tac", nil, now + settings.tacticalReplyTimeout
+        issue("tac", settings.rankReplyDelay, "tactical", hunt.targetIdentity)
+    elseif recovery and recovery.identity == hunt.targetIdentity and recovery.pending then
+        if ensureRighteousGlobe() then return end
+        local direction = recovery.pending
+        recovery.tried, recovery.pending = direction, nil
+        issue(direction .. " " .. hunt.target, settings.rangeReplyTimeout, "range", hunt.targetIdentity)
+    elseif recovery and recovery.identity == hunt.targetIdentity and recovery.tried == "tac" then
+        if now >= recovery.tacDeadline then
+            if ensureRighteousGlobe() then return end
+            recovery.tried = "retreat"
+            issue("retreat " .. hunt.target, settings.rangeReplyTimeout, "range", hunt.targetIdentity)
+        end
+    elseif hunt.rangeCommand then
+        if ensureRighteousGlobe() then return end
+        local command = hunt.rangeCommand
+        hunt.rangeCommand = nil
+        issue(command, 2, "range", hunt.targetIdentity)
+    else
+        attackNext(data.weapon_readied)
+    end
+end
+
+function hunt.start(allMobs, readyAt, grindTurning)
+    local anyArea = allMobs == true
+    local data, name = vitals()
+    if type(name) ~= "string" or not name:match("^[A-Za-z][A-Za-z'%-]*$") then
+        message("Wait for your character name to arrive over GMCP, then try again.")
+        return
+    end
+    if packaged and not hunt.running then packaged.loadSettings() end
+    hunt.canTurn = currentClass(name) == "cleric"
+    if grindTurning and not hunt.canTurn then
+        message("GrindTurning requires the Cleric class.", "GrindTurning")
+        return
+    end
+    if hunt.running and hunt.grindTurning ~= (grindTurning == true) then
+        readyAt = math.max(readyAt or 0, hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt)
+        hunt.stop("Switching combat modes.")
+    end
+    if hunt.running then
+        if hunt.allMobs == anyArea then message("Already running."); return end
+        hunt.allMobs, hunt.needsLook = anyArea, true
+        refreshTarget()
+        message(huntAreaStatus())
+        return
+    end
+    if packaged and not packaged.claim() then return end
+    if GrindShield and GrindShield.isRunning and GrindShield.isRunning() then
+        GrindShield.stop(grindTurning and "Stopped for GrindTurning." or "Stopped for TheHunt.")
+    end
+    if isActive("Hunting", "trigger") > 0 then disableTrigger("Hunting") end
+    for _, group in ipairs(competingTriggers) do
+        if isActive(group, "trigger", true) > 0 then
+            disableTrigger(group)
+            hunt.paused[#hunt.paused + 1] = group
+        end
+    end
+
+    if hunt.character ~= name then hunt.fatigueFallback, hunt.weaponKeyword = nil, nil end
+    hunt.character, hunt.room = name, roomId()
+    hunt.sharedRoom, hunt.shareAll = nil, false
+    hunt.allMobs = anyArea
+    hunt.grindTurning = grindTurning == true
+    hunt.notTurnable = {}
+    hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
+    hunt.crowdedRooms, hunt.crowdEscape, hunt.escapeTried = {}, nil, {}
+    hunt.pursuit = nil
+    hunt.running, hunt.needsLook = true, true
+    hunt.inScope, hunt.readingRoom, hunt.roomClear = false, false, false
+    hunt.otherPlayers, hunt.sawOtherPlayer = false, false
+    hunt.roomPlayers, hunt.playerList, hunt.restingRoomPlayers, hunt.roomHealers = nil, nil, {}, {}
+    hunt.recovering, hunt.recoveringFatigue, hunt.treating = false, false, false
+    hunt.treatingWithGroup, hunt.finishedGroupRest = false, false
+    hunt.noTreatInjuryHP = nil
+    hunt.pendingRecovery, hunt.recoveryHealth = nil, nil
+    hunt.recoveryQueueReply, hunt.recoveryResetUsed = nil, false
+    hunt.gearInventoryFull = false
+    hunt.fatigueWeaponAttempt, hunt.lyingDown = 0, false
+    hunt.target, hunt.rangeCommand, hunt.lastRoundtime, hunt.mobList = nil, nil, nil, nil
+    resetRoomActions()
+    hunt.lastDiagnosisAt = nil
+    hunt.nextHeal, hunt.nextVigor = 0, 0
+    hunt.groupSpellRetry = { heal = {}, vigor = {} }
+    hunt.nextTacticalCheck, hunt.nextSkillCheck, hunt.nextCorridorCheck, hunt.nextReligionCheck = 0, 0, 0, 0
+    hunt.nextDragonCheck = 0
+    hunt.nextRuneCheck, hunt.runeCheckUntil, hunt.pendingRuneCast = 0, nil, nil
+    hunt.runeBlockedUntil = {}
+    hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lookAfter = readyAt or 0, 0, 0, 0
+    updateRoundtime(data.roundtime)
+    if grindTurning then
+        local mode = hunt.grindAttackEnabled and "Turn undead, then attack with wset." or "Attacking off."
+        message("GrindTurning started. " .. mode .. " Type grindturning stop to stop.")
+    else
+        message(huntAreaStatus() .. " Random walking off. Type thehunt stop to stop.")
+    end
+    hunt.timer = tempTimer(0.25, tick, true)
+    tick()
+end
+
+local function turnStatus()
+    local _, name = vitals()
+    if currentClass(name) ~= "cleric" then return "Turn Undead off (requires Cleric)." end
+    return (hunt.grindTurning or hunt.turnEnabled) and "Turn Undead on." or "Turn Undead off."
+end
+
+local function groupStatus()
+    return hunt.groupEnabled and "Group combat on." or "Group combat off."
+end
+
+local function shareRoom(value)
+    if value == "off" or (value == "" and hunt.shareAll) then
+        hunt.sharedRoom, hunt.shareAll = nil, false
+        message("Room sharing off.")
+    elseif value == "status" then
+        local shared = hunt.sharedRoom
+        message(hunt.shareAll and "Room sharing on for anyone."
+            or (shared and ("Sharing this room with " .. shared.displayName .. ".") or "Room sharing off."))
+    elseif not hunt.running or not roomId() then
+        message("Start TheHunt in the room you want to share, then run thehunt share.")
+    elseif value == "" or value == "on" then
+        hunt.sharedRoom, hunt.shareAll = nil, true
+        message("Room sharing on for anyone until you turn it off or stop TheHunt.")
+    elseif not value:match("^" .. characterWord .. "$") or value == normalized(hunt.character) then
+        message("Use thehunt share, thehunt share on|off, or thehunt share NAME.")
+    else
+        onRoomChange()
+        local displayName = value:gsub("^%l", string.upper)
+        hunt.sharedRoom, hunt.shareAll = { room = hunt.room, name = value, displayName = displayName }, false
+        message("Sharing this room with " .. displayName .. " until you leave or stop TheHunt.")
+    end
+end
+
+local function updateHuntLoot()
+    hunt.lootEnabled = hunt.coinsEnabled or hunt.itemsEnabled
+    if not hunt.running or hunt.grindTurning then return end
+    if not hunt.coinsEnabled then hunt.loot.coin = nil end
+    if not hunt.itemsEnabled then
+        for keyword in pairs(hunt.loot) do
+            if keyword ~= "coin" then hunt.loot[keyword] = nil end
+        end
+        hunt.lootOrder, hunt.orkContainers, hunt.containerWork, hunt.freshOrkDrops = {}, {}, nil, nil
+    end
+    if not hunt.lootEnabled then
+        hunt.corpse, hunt.collectDrops, hunt.groundText = nil, false, nil
+    end
+    hunt.checkLoot = hunt.lootEnabled
+end
+
+local function huntLootStatus()
+    return "Looting " .. (hunt.lootEnabled and "on." or "off.")
+        .. "\nCoin pickup " .. (hunt.coinsEnabled and "on." or "off.")
+        .. "\nItem pickup " .. (hunt.itemsEnabled and "on." or "off.")
+end
+
+-- Register new switches here to give them the same toggle and on/off commands.
+local huntToggles = {
+    turn = {
+        field = "turnEnabled",
+        available = function()
+            local _, name = vitals()
+            return currentClass(name) == "cleric"
+        end,
+        status = turnStatus,
+    },
+    walking = {
+        field = "walk",
+        available = function() return hunt.running end,
+        status = function()
+            if not hunt.running then return "Start the hunt before changing auto-walk." end
+            return hunt.walk and "Auto-walk on." or "Auto-walk off."
+        end,
+    },
+    nest = {
+        field = "nestOnly",
+        status = function()
+            return hunt.nestOnly and "Beast's Nest limit on (rooms 8452–8468)." or "Beast's Nest limit off."
+        end,
+        changed = function()
+            if not hunt.running or not hunt.allMobs or hunt.grindTurning then return end
+            hunt.inScope, hunt.pursuit, hunt.needsLook = false, nil, true
+            refreshTarget()
+        end,
+    },
+    group = { field = "groupEnabled", status = groupStatus },
+    coins = {
+        field = "coinsEnabled",
+        status = function() return hunt.coinsEnabled and "Coin pickup on." or "Coin pickup off." end,
+        changed = updateHuntLoot,
+    },
+    items = {
+        field = "itemsEnabled",
+        status = function() return hunt.itemsEnabled and "Item pickup on." or "Item pickup off." end,
+        changed = updateHuntLoot,
+    },
+}
+huntToggles.walk = huntToggles.walking
+
+local grindToggles = {
+    group = {
+        field = "grindGroupEnabled",
+        status = function() return hunt.grindGroupEnabled and "Group combat on." or "Group combat off." end,
+    },
+    attack = {
+        field = "grindAttackEnabled",
+        status = function() return hunt.grindAttackEnabled and "Attacking on." or "Attacking off." end,
+        changed = function(enabled)
+            if not enabled and hunt.grindTurning and hunt.lastAction == "attack" then
+                hunt.rankRecovery, hunt.rangeCommand = nil, nil
+            end
+        end,
+    },
+    coins = {
+        field = "grindCoinsEnabled",
+        status = function()
+            if not hunt.grindCoinsEnabled then return "Coin pickup off." end
+            return hunt.gearInventoryFull and "Coin pickup on (silver only while inventory is full)." or "Coin pickup on."
+        end,
+        changed = function(enabled)
+            if not hunt.grindTurning then return end
+            hunt.groundCoins, hunt.pendingCoinPickup = {}, nil
+            if enabled then hunt.needsLook = true end
+        end,
+    },
+    items = {
+        field = "grindItemsEnabled",
+        status = function()
+            if not hunt.grindItemsEnabled then return "Item pickup off." end
+            return hunt.gearInventoryFull and "Item pickup on (paused while inventory is full)." or "Item pickup on."
+        end,
+        changed = function(enabled)
+            if not hunt.grindTurning then return end
+            hunt.groundGear, hunt.pendingGearPickup, hunt.skippedGear = {}, nil, {}
+            if enabled then hunt.needsLook = true end
+        end,
+    },
+    strip = {
+        field = "grindStripEnabled",
+        status = function() return "Skeleton corpse stripping " .. (hunt.grindStripEnabled and "on." or "off.") end,
+        changed = function(enabled)
+            if not hunt.grindTurning then return end
+            hunt.corpse, hunt.grindCorpse = nil, nil
+            if enabled then hunt.needsLook = true end
+        end,
+    },
+}
+
+local function setHuntToggle(toggle, enabled)
+    if hunt[toggle.field] == enabled then return end
+    hunt[toggle.field] = enabled
+    if toggle.changed then toggle.changed(enabled) end
+end
+
+function hunt.command(action, commandName)
+    action = (action or ""):lower():match("^%s*(.-)%s*$"):gsub("%s+", " ")
+    local command, value = action:match("^(%S+) ?(.*)$")
+    local grindCommand = commandName == "grindturning"
+    local combinedLootCommand = command == "loot" or command == "looting"
+    if combinedLootCommand then
+        local category, setting = value:match("^(%S+) ?(.*)$")
+        if category == "coin" then category = "coins" end
+        if category == "coins" or category == "items" then
+            command, value = category, setting
+            combinedLootCommand = false
+        end
+    end
+    local toggles = grindCommand and grindToggles or huntToggles
+    local toggle = toggles[command]
+    local validToggle = toggle and (value == "" or value == "on" or value == "off")
+    if action == "help" then
+        if grindCommand then
+            message("grindturning start|stop|status|help\n"
+                .. "Toggles: attack, group, loot coins, loot items, strip. Add on or off to set a toggle.\n"
+                .. "Use wset to select the attack style.", "GrindTurning")
+        else
+            message("thehunt start|stop|status|help\n"
+                .. "Toggles: turn, walking, nest, group, share, loot coins, loot items. Add on or off to set a toggle.\n"
+                .. "Other commands: targets undead|living|both, healer NAME|off, share NAME, wset.")
+        end
+    elseif grindCommand and action == "start" then
+        hunt.start(true, nil, true)
+    elseif grindCommand and action == "stop" and not (hunt.running and hunt.grindTurning) then
+        message("GrindTurning is stopped.", "GrindTurning")
+    elseif commandName == "thehunt" and action == "stop" and hunt.running and hunt.grindTurning then
+        message("TheHunt is stopped. GrindTurning is active.", "TheHunt")
+    elseif commandName == "thehunt" and (action == "" or action == "status") and hunt.running and hunt.grindTurning then
+        message("TheHunt is stopped. Use grindturning status for the active session.", "TheHunt")
+    elseif grindCommand and (action == "" or action == "status") and not (hunt.running and hunt.grindTurning) then
+        message(table.concat({ "GrindTurning is stopped. Type grindturning start to begin.",
+            grindToggles.attack.status(), grindToggles.group.status(), grindToggles.coins.status(), grindToggles.items.status(),
+            grindToggles.strip.status() }, "\n"), "GrindTurning")
+    elseif combinedLootCommand and (value == "" or value == "on" or value == "off") then
+        local anyEnabled = hunt[toggles.coins.field] or hunt[toggles.items.field]
+        local enabled = value == "on" or (value == "" and not anyEnabled)
+        setHuntToggle(toggles.coins, enabled)
+        setHuntToggle(toggles.items, enabled)
+        message(grindCommand and (toggles.coins.status() .. "\n" .. toggles.items.status()) or huntLootStatus(),
+            grindCommand and "GrindTurning" or "TheHunt")
+    elseif (grindCommand and action ~= "" and action ~= "status" and action ~= "stop" and command ~= "share" and not validToggle)
+        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "nest")) then
+        message("Use grindturning start, stop, status, attack, group, share, loot coins, loot items, or strip. Use wset to select the attack style.")
+    elseif validToggle then
+        if not toggle.available or toggle.available() then
+            local enabled = value == "on" or (value == "" and not hunt[toggle.field])
+            setHuntToggle(toggle, enabled)
+        end
+        message(toggle.status(), grindCommand and "GrindTurning" or "TheHunt")
+    elseif action == "start" then hunt.start(commandName == "thehunt")
+    elseif action == "start all" then hunt.start(true)
+    elseif action == "stop" then
+        if hunt.running then hunt.stop() else message("Already stopped.") end
+    elseif command == "healer" and (value == "" or value:match("^" .. characterWord .. "$")) then
+        if value == "off" then hunt.namedHealer = nil
+        elseif value ~= "" then hunt.namedHealer = value end
+        message(hunt.namedHealer and "Designated group healer: " .. hunt.namedHealer .. "."
+            or "Using class and room titles to identify group healers.")
+    elseif command == "share" then
+        if hunt.grindTurning then message("GrindTurning can run with other players present.")
+        else shareRoom(value) end
+    elseif command == "targets" and (value == "" or value == "undead" or value == "living"
+        or value == "non-undead" or value == "both") then
+        if value == "non-undead" then value = "living" end
+        if value ~= "" and value ~= hunt.targetMode then
+            hunt.targetMode = value
+            if hunt.running then refreshTarget() end
+        end
+        message("Targets: " .. hunt.targetMode .. ".")
+    elseif action == "" or action == "status" then
+        local status
+        if not hunt.running then status = "Stopped."
+        elseif nestRestricted() and not nestExits[hunt.room] then status = "Paused outside Beast's Nest (rooms 8452–8468)."
+        elseif hunt.crowdEscape then status = "Too many living mobs without a group healer. Waiting to leave."
+        elseif roomOccupied() then
+            local party = currentParty()
+            status = hunt.walk and not (party and party.leader) and "Another player is in the room. Walking only."
+                or "Paused while another player is in the room."
+        elseif not hunt.inScope or hunt.readingRoom then status = "Waiting for a room view in the selected mode."
+        elseif hunt.recovering or hunt.recoveringFatigue or hunt.treating or hunt.treatingWithGroup then status = "Recovering."
+        else status = "Target: " .. (hunt.target or "none") .. "." end
+        local lines = {
+            status,
+            turnStatus(),
+            "Walking " .. (hunt.walk and "on." or "off."),
+            hunt.grindTurning and grindToggles.group.status() or groupStatus(),
+        }
+        if hunt.grindTurning then
+            table.insert(lines, 1, "GrindTurning active.")
+            lines[#lines + 1] = grindToggles.attack.status()
+            lines[#lines + 1] = grindToggles.coins.status()
+            lines[#lines + 1] = grindToggles.items.status()
+            lines[#lines + 1] = grindToggles.strip.status()
+            lines[#lines + 1] = "Other players are allowed in the room."
+        else
+            lines[#lines + 1] = huntLootStatus()
+            if hunt.allMobs then lines[#lines + 1] = huntToggles.nest.status() end
+            if hunt.namedHealer then lines[#lines + 1] = "Designated group healer: " .. hunt.namedHealer .. "." end
+            local resting = seatedGroupmate()
+            if resting then lines[#lines + 1] = "Movement waiting for " .. resting .. " to stand." end
+            if hunt.shareAll then
+                lines[#lines + 1] = "Room sharing on for anyone."
+            elseif hunt.sharedRoom then
+                lines[#lines + 1] = "Sharing this room with " .. hunt.sharedRoom.displayName .. "."
+            end
+        end
+        lines[#lines + 1] = "Targets: " .. (hunt.grindTurning and "undead" or hunt.targetMode) .. "."
+        lines[#lines + 1] = wsetStatus()
+        local _, name = vitals()
+        local _, class, race, path = characterProfile(normalized(name))
+        lines[#lines + 1] = "Profile: " .. combatProfiles.describe(class, race, path) .. "."
+        message(table.concat(lines, "\n"))
+    else
+        message("Use thehunt start, status, stop, turn, walking, nest, group, healer, share, loot, loot coins, loot items, or targets undead|living|both. Add on or off to set a switch explicitly.")
+    end
+end
+
+-- Take over an existing wset alias with the legacy name.
+local legacyWset = "set weapon type"
+
+function hunt.unload()
+    hunt.stop("Reloading script.")
+    if hunt.alias then killAlias(hunt.alias) end
+    if hunt.anywhereAlias then killAlias(hunt.anywhereAlias) end
+    if hunt.wsetAlias then killAlias(hunt.wsetAlias) end
+    if hunt.pausedWset then enableAlias(legacyWset) end
+    if hunt.trigger then killTrigger(hunt.trigger) end
+    for _, id in ipairs(hunt.events) do killAnonymousEventHandler(id) end
+end
+
+local function registered(id, reason)
+    if type(id) ~= "number" or id <= 0 then error(reason or "Mudlet could not register a hunt handler", 0) end
+    return id
+end
+
+local ok, err = pcall(function()
+    hunt.trigger = registered(tempRegexTrigger([[^(.+)$]], function()
+        local line = matches[2]
+        local trimmed = line:match("^[%s%c]*(.-)[%s%c]*$")
+        observeCharacter(trimmed)
+        observeCorridors(trimmed)
+        observeParty(trimmed)
+        observeRighteousGlobe(trimmed)
+        if observeRunes(trimmed) and hunt.running then releaseActionDelay() end
+        if hunt.running then onOutput(line) end
+    end))
+    local function addEvent(event, handler)
+        hunt.events[#hunt.events + 1] = registered(registerAnonymousEventHandler(event, handler))
+    end
+    addEvent("gmcp.Room.Info", onRoomChange)
+    addEvent("gmcp.Room.WrongDir", function()
+        if not hunt.running then return end
+        if rejectCrowdExit() then return end
+        hunt.pendingDirection = nil
+        if hunt.lastAction == "chase" then hunt.pursuit = nil end
+    end)
+    addEvent("gmcp.Char.Status", function()
+        local _, name = vitals()
+        if hunt.righteousGlobe and hunt.righteousGlobe.character ~= normalized(name) then
+            hunt.righteousGlobe = nil
+        end
+        currentParty()
+        if hunt.running and name == hunt.character then hunt.canTurn = currentClass(name) == "cleric" end
+    end)
+    addEvent("sysDataSendRequest", function(_, command)
+        command = normalized(command)
+        local direction = shortDirections[command] or command
+        if hunt.running and opposites[direction] then
+            hunt.pendingDirection = { direction = direction, room = hunt.room }
+        elseif command == "info runespells" then
+            hunt.recognizedCorridors, hunt.corridorReport = nil, nil
+        end
+    end)
+    addEvent("gmcp.Char.Vitals", function()
+        syncWset()
+        if hunt.running then
+            local data = vitals()
+            local pending = hunt.pendingRecovery
+            local hp = tonumber(data.hp)
+            if pending and pending.kind == "lay hands" and hp then
+                local previousHP = pending.lastHP or pending.hpBefore
+                if pending.began and previousHP and hp > previousHP then pending.hpIncreased = true end
+                pending.lastHP = hp
+            end
+            local position = tonumber(data.position)
+            if pending and position ~= pending.position then
+                if pending.kind == "sit" and position == 2 then
+                    sitting, standing, hunt.lyingDown = true, false, false
+                    hunt.pendingRecovery, hunt.recoveryResetUsed = nil, false
+                    releaseActionDelay()
+                elseif pending.kind == "stand" and position == 0 then
+                    sitting, standing, hunt.lyingDown = false, true, false
+                    hunt.pendingRecovery, hunt.recovering, hunt.recoveryResetUsed = nil, false, false
+                    releaseActionDelay()
+                end
+            end
+            if hunt.lastWeaponReadied == true and data.weapon_readied == false then
+                hunt.weaponKeyword = nil
+            end
+            if (hunt.lastAction == "ready weapon" and data.weapon_readied == true)
+                or (hunt.lastAction == "remove weapon" and data.weapon_readied == false) then
+                releaseActionDelay()
+            end
+            hunt.lastWeaponReadied = data.weapon_readied
+            updateRoundtime(data.roundtime)
+        end
+    end)
+    addEvent("sysDisconnectionEvent", function()
+        discardRuneCounts()
+        hunt.righteousGlobe = nil
+        hunt.party = { followers = {} }
+        hunt.stop("Disconnected.")
+    end)
+
+    if not permanentAlias then
+        hunt.alias = registered(tempAlias([[^cemhunt(?:[ \t]+(.*))?$]], function() hunt.command(matches[2], "cemhunt") end))
+    end
+    if not packaged and exists("TheHunt anywhere", "alias") == 0 then
+        hunt.anywhereAlias = registered(tempAlias([[^thehunt(?:[ \t]+(.*))?$]], function() hunt.command(matches[2], "thehunt") end))
+    end
+    if not packaged then
+        hunt.wsetAlias = registered(tempAlias([[(?i)^wset[ \t]+(auto|status|claws?|bite|weapon|spells?|ma|brawl|missile)(?:[ \t]+([a-z0-9_-]+))?[ \t]*$]], function()
+            hunt.setWset(matches[2], matches[3])
+        end))
+    end
+end)
+
+if not ok then
+    hunt.unload()
+    error(err, 0)
+end
+if previousHunt and type(previousHunt.unload) == "function" then
+    local unloaded, unloadError = pcall(previousHunt.unload)
+    if not unloaded then
+        hunt.unload()
+        error(unloadError, 0)
+    end
+end
+if not packaged and isActive(legacyWset, "alias") == 1 then
+    disableAlias(legacyWset)
+    hunt.pausedWset = true
+end
+syncWset()
+if packaged then return hunt end
+OldCemeteryHunt = hunt
+message("Loaded. Hunt is stopped. Use thehunt status or thehunt start.")

@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Build independently installable Mudlet releases."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import xml.etree.ElementTree as ET
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+HERE = Path(__file__).resolve().parent
+OWNER = "wizzydizzy-ctrl"
+PACKAGES = {
+    "TheHunt": ("dragons-gate-thehunt", "OldCemeteryHunt.lua", "thehunt|cemhunt",
+        "Hunts supported targets with recovery, loot, groups, and optional walking.",
+        "Toggles include turn, walking, group, share, nest, loot coins, and loot items. Use cemhunt start for Old Cemetery mode."),
+    "GrindShield": ("dragons-gate-grindshield", "GrindShield.lua", "grindshield",
+        "Trains Shield Use and recovery, and replaces broken armor or shields from carried spares.",
+        "Ready your shield before starting. The script checks carried inventory and backpacks for spares when gear breaks."),
+    "GrindTurning": ("dragons-gate-grindturning", "OldCemeteryHunt.lua", "grindturning",
+        "Trains Turn Undead as a Cleric, with separate attack, stripping, and loot switches.",
+        "Toggles include attack, group, strip, loot coins, and loot items. With attack off the script keeps turning immobilized undead."),
+}
+TABLES = ["DragonGateSpellCatalog", "DragonGateMonsterCatalog", "DragonGateObjectCatalog"]
+
+
+def source_path(name):
+    exported = HERE / "src" / name
+    return exported if exported.is_file() else HERE.parent / name
+
+
+def lua_function(path):
+    return "function(...)\n" + path.read_text(encoding="utf-8") + "\nend"
+
+
+def lua_data(path):
+    return "(" + lua_function(path) + ")()"
+
+
+def write_member(archive, name, contents):
+    member = ZipInfo(name, (2020, 1, 1, 0, 0, 0))
+    member.compress_type = ZIP_DEFLATED
+    member.external_attr = 0o644 << 16
+    archive.writestr(member, contents)
+
+
+def build(name, version, output, local_data=False):
+    if not re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", version):
+        raise ValueError("Use a version such as 0.1.0.")
+    repo, engine, aliases, _, _ = PACKAGES[name]
+    asset = f"{name}.mpackage"
+    prefix = f"https://github.com/{OWNER}/{repo}/releases/"
+    output.mkdir(parents=True, exist_ok=True)
+    catalogs = HERE.parent if local_data else HERE / "data"
+    data = [f"    {key} = {lua_data(catalogs / (key + '.lua'))}," for key in TABLES]
+    data.append("    DragonGateCombatProfiles = " + lua_data(source_path("DragonGateCombatProfiles.lua")) + ",")
+    config = ", ".join(f"{key} = {json.dumps(value)}" for key, value in {
+        "name": name, "version": version, "repository": repo,
+    }.items())
+    if local_data:
+        config += ", localData = true"
+    initializer = f"local start = {lua_function(HERE / 'package.lua')}\n"
+    initializer += f"start({{{config}}}, {{\n" + "\n".join(data) + "\n}, "
+    initializer += ",\n".join(lua_function(path) for path in (
+        source_path(engine), HERE / "updater.lua", HERE / "sha256.lua",
+    )) + ")\n"
+    if not local_data and ("/Users/" in initializer or "docs.google.com/spreadsheets" in initializer):
+        raise ValueError("The release contains a local path or a nonpublic source link.")
+
+    root = ET.Element("MudletPackage", version="1.001")
+    alias = ET.SubElement(ET.SubElement(root, "AliasPackage"), "Alias", isActive="yes", isFolder="no")
+    ET.SubElement(alias, "name").text = f"{name} Commands"
+    ET.SubElement(alias, "script").text = (
+        f'local kit = DGCombatPackages and DGCombatPackages.entries["{name}"]\n'
+        f'if kit then kit.run(matches[3], matches[2]:lower()) else echo("\\n[{name}] Package failed to load.\\n") end'
+    )
+    ET.SubElement(alias, "regex").text = rf"(?i)^({aliases})(?:[ \t]+(.*))?$"
+    script = ET.SubElement(ET.SubElement(root, "ScriptPackage"), "Script", isActive="yes", isFolder="no")
+    ET.SubElement(script, "name").text = f"{name} Runtime"
+    ET.SubElement(script, "script").text = initializer
+    metadata = f'mpackage = "{name}"\ntitle = "{name}"\nversion = "{version}"\n'
+    xml = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    with ZipFile(output / asset, "w") as archive:
+        write_member(archive, f"{name}.xml", xml)
+        write_member(archive, "config.lua", metadata)
+        write_member(archive, "NOTICE.txt", (HERE / "NOTICE.txt").read_text(encoding="utf-8"))
+    payload = (output / asset).read_bytes()
+    manifest = {
+        "package": name, "version": version, "minimum_mudlet": "5.0.0",
+        "archive_url": f"{prefix}download/v{version}/{asset}", "archive_size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return output / asset
+
+
+def export(name, destination):
+    repo, engine, _, description, controls = PACKAGES[name]
+    destination.mkdir(parents=True, exist_ok=True)
+    for path in ("build.py", "package.lua", "updater.lua", "sha256.lua", "NOTICE.txt"):
+        shutil.copy2(HERE / path, destination / path)
+    shutil.copytree(HERE / "data", destination / "data", dirs_exist_ok=True)
+    (destination / "src").mkdir(exist_ok=True)
+    for path in (engine, "DragonGateCombatProfiles.lua"):
+        shutil.copy2(source_path(path), destination / "src" / path)
+    instructions = (HERE / "README.template.md").read_text(encoding="utf-8")
+    for token, value in {
+        "NAME": name, "COMMAND": name.lower(), "REPO": repo, "DESCRIPTION": description, "CONTROLS": controls,
+    }.items():
+        instructions = instructions.replace("@" + token + "@", value)
+    (destination / "README.md").write_text(instructions, encoding="utf-8")
+    (destination / ".gitignore").write_text("dist/\n__pycache__/\n.DS_Store\n", encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    choices = PACKAGES
+    if (HERE / "src").is_dir():
+        choices = [name for name, (_, engine, _, _, _) in PACKAGES.items() if (HERE / "src" / engine).is_file()]
+    parser.add_argument("name", choices=choices)
+    parser.add_argument("version")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--export", type=Path)
+    parser.add_argument("--local-data", action="store_true", help="Personal testing with development catalogs.")
+    args = parser.parse_args()
+    if args.local_data and args.export:
+        parser.error("Development catalogs are for local builds.")
+    if args.export:
+        export(args.name, args.export)
+    variant = "local" if args.local_data else "public"
+    print(build(args.name, args.version, args.output or HERE / "dist" / variant / args.name, args.local_data))
+
+
+if __name__ == "__main__":
+    main()
