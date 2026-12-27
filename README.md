@@ -21,6 +21,8 @@ The same line installs TheHunt on a fresh profile, upgrades the older local alia
 
 ## Commands
 
+Type `thehunt` by itself to see its status. Use `thehunt start` and `thehunt stop` to control the session.
+
 ```text
 thehunt start
 thehunt stop
