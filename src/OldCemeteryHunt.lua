@@ -282,7 +282,7 @@ local groundLootKeywords = {
     ["cracked ruddy clay pottery shard"] = "pottery",
     ["crude hand-carved ebony snake figurine"] = "snake",
     ["double-edged copper war blade"] = "war",
-    ["emerald owl figurine"] = "emerald",
+    ["emerald owl figurine"] = "owl",
     ["finely detailed steelwood owl totem"] = "owl",
     ["frilly black lace barmaid's frock"] = "barmaid's",
     ["glistening pear cut gem"] = "pear",
@@ -315,7 +315,6 @@ local groundLootKeywords = {
     ["yellow suede chamois gloves"] = "glove",
 }
 local groundLootFallbacks = {
-    ["emerald owl figurine"] = "owl",
     ["glistening pear cut gem"] = "glistening",
     ["light battle scarred ebony parrying shield"] = "ebony",
     ["small iron animal snare"] = "iron",
@@ -1571,7 +1570,7 @@ end
 local function queuePickup(keyword, fresh, name)
     if keyword == "coin" then
         if not hunt.coinsEnabled then return end
-    elseif not hunt.itemsEnabled then return end
+    elseif not hunt.itemsEnabled or hunt.gearInventoryFull then return end
     if name and hunt.lootMisses[name] == 2 then return end
     if fresh then hunt.pickupTried[keyword] = nil end
     if hunt.pickupTried[keyword] or hunt.loot[keyword] then return end
@@ -1669,6 +1668,11 @@ local function observeGroundPickup(line, prompt)
     local work = hunt.containerWork
     if not pending and not (work and work.waiting) then return end
     local lower = line:lower()
+    local inventoryFull = lower == "no room in your inventory for that object!"
+    if inventoryFull and (not pending or not pending.draining) and not hunt.gearInventoryFull then
+        hunt.gearInventoryFull = true
+        message("Inventory full. Item pickup paused.")
+    end
     local cleared = lower == "** command queue cleared."
     local overflow = lower:match("^%* type%-ahead queue full%.")
     if overflow then
@@ -1693,8 +1697,7 @@ local function observeGroundPickup(line, prompt)
     local word = pending.selector:gsub("^%d+%s+", "")
     local notFound = missing == pending.selector or missing == word
         or lower == "i don't see what you are referring to."
-    local refused = notFound
-        or lower == "no room in your inventory for that object!"
+    local refused = notFound or inventoryFull
         or lower == "hmmmph!  that's too heavy to lift right now!"
         or lower == "hmmm, it appears to be stuck in place!"
         or lower == "you must stand up first!"
@@ -1704,12 +1707,21 @@ local function observeGroundPickup(line, prompt)
     if confirmed then
         hunt.pickupTried[pending.keyword] = nil
         hunt.checkLoot = hunt.lootEnabled
-    elseif notFound and pending.name and groundLootFallbacks[pending.name] then
+    elseif notFound and pending.name then
         if not hunt.lootMisses[pending.name] and safeLootFallback(pending.name) then
             hunt.lootMisses[pending.name] = 1
             queuePickup(pending.keyword, true, pending.name)
         else
             hunt.lootMisses[pending.name] = 2
+            -- A different object may still be eligible under the same selector.
+            for _, item in ipairs(hunt.groundGear) do
+                if item ~= pending.name and hunt.lootMisses[item] ~= 2
+                    and lootKeyword(item, hunt.collectDrops or hunt.strippedItems[item]) == pending.keyword then
+                    hunt.pickupTried[pending.keyword] = nil
+                    queuePickup(pending.keyword, false, item)
+                    break
+                end
+            end
         end
     end
 end
@@ -2081,7 +2093,23 @@ local function onOutput(line)
 
     local exits = line:match("^Obvious paths:%s*(.*)$") or line:match("^Obvious exits:%s*(.*)$")
     local prompt = line == ">" or line:match("^%[%d+%] %d+/%d+ hp, %d+/%d+ ftg >$")
-    if not hunt.grindTurning then observeGroundPickup(line, prompt) end
+    if not hunt.grindTurning then
+        if hunt.gearInventoryFull then
+            local dropped = line:match("^You drop (.+)%.$")
+            if dropped == "your bandages and have to start again" then dropped = nil end
+            if dropped or line:match("^You place .+ within .+%.$") or line:match("^You give .+ to .+%.$")
+                or line:lower():match("%f[%a]the merchant hands you .+ for .+%.$") then
+                hunt.gearInventoryFull = false
+                hunt.pickupTried = {}
+                if dropped then hunt.lootMisses[groundLootName(dropped:gsub("^your%s+", ""))] = 2 end
+                if hunt.itemsEnabled then
+                    hunt.collectDrops, hunt.needsLook = true, true
+                    message("Inventory space freed. Item pickup resumed.")
+                end
+            end
+        end
+        observeGroundPickup(line, prompt)
+    end
     if hunt.containerWork then observeContainerWork(line, prompt) end
     observeDiagnosis(line, prompt)
     if exits or prompt then
@@ -2356,6 +2384,7 @@ end
 local function lootOrkContainer(now, beforeLook)
     if not hunt.itemsEnabled then return false end
     local work = hunt.containerWork
+    if hunt.gearInventoryFull and (not work or work.stage == "get") then return false end
     if not work and beforeLook and hunt.freshOrkDrops and not hunt.freshOrkDrops.checked then
         local fresh = hunt.freshOrkDrops
         local drop = hunt.orkContainers[1]
@@ -2411,6 +2440,7 @@ local function lootNext(now)
         local queued = hunt.loot[keyword]
         if not queued then return false end
         hunt.loot[keyword] = nil
+        if keyword ~= "coin" and hunt.gearInventoryFull then return false end
         local name = type(queued) == "string" and queued or nil
         local word = keyword
         if name and hunt.lootMisses[name] then
@@ -3271,7 +3301,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.noTreatInjuryHP = nil
     hunt.pendingRecovery, hunt.recoveryHealth = nil, nil
     hunt.recoveryQueueReply, hunt.recoveryResetUsed = nil, false
-    hunt.gearInventoryFull = false
+    hunt.gearInventoryFull = previous and previous.gearInventoryFull or false
     hunt.fatigueWeaponAttempt, hunt.lyingDown = 0, false
     hunt.target, hunt.rangeCommand, hunt.lastRoundtime, hunt.mobList = nil, nil, nil, nil
     resetRoomActions()
@@ -3324,6 +3354,7 @@ function hunt.recoveryState()
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
         weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering,
         pickupRequest = hunt.pickupRequest, containerWork = hunt.containerWork,
+        gearInventoryFull = hunt.gearInventoryFull,
         clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
     }
 end
@@ -3390,7 +3421,8 @@ end
 local function huntLootStatus()
     return "Looting " .. (hunt.lootEnabled and "on." or "off.")
         .. "\nCoin pickup " .. (hunt.coinsEnabled and "on." or "off.")
-        .. "\nItem pickup " .. (hunt.itemsEnabled and "on." or "off.")
+        .. "\nItem pickup " .. (hunt.itemsEnabled
+            and (hunt.gearInventoryFull and "on (paused while inventory is full)." or "on.") or "off.")
 end
 
 -- Register new switches here to give them the same toggle and on/off commands.
