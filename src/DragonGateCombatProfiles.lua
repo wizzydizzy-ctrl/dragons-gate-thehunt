@@ -30,6 +30,12 @@ local stages = {
 
 local profiles = {}
 
+function profiles.clericVigorActive(fatigue, maximum, recovering)
+    if not fatigue or not maximum or maximum <= 0 then return recovering end
+    if maximum - fatigue <= 18 then return false end
+    return recovering or fatigue * 5 < maximum
+end
+
 local function pick(...)
     for index = 1, select("#", ...) do
         local value = select(index, ...)

@@ -34,6 +34,7 @@ thehunt rollback
 ## What it does
 
 - Identifies supported monsters from room descriptions, targets them, and attacks with your selected style. Clerics can turn undead before attacking. Recovery depends on race, class, and available spells.
+- Cleric self-Vigor starts below 20% fatigue and continues until you are within 18 fatigue of maximum.
 - Strips corpses and collects supported loot when enabled. In group combat it finishes the fight before stripping and looting.
 - Replaces broken body armor, mail, or a shield when a suitable spare is available. It verifies the equipped item before resuming and gives urgent healing priority.
 - Can walk through normal exits, avoid immediately doubling back, and follow a fleeing target when appropriate. Walking starts off. `cemhunt start` limits the hunt to the Old Cemetery.

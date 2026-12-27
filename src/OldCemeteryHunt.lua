@@ -27,8 +27,8 @@
 -- Turn Undead defaults to on for clerics. Other classes attack undead directly.
 -- Grave robbers are living and use the selected attack style.
 -- Skip collared pets and any target whose command keyword could select a pet.
--- In empty rooms, use Heal until HP is over 90%, then Vigor until fatigue is at
--- least 90%. In combat, use Vigor to reach 80% after fatigue drops below 50%.
+-- In empty rooms, clerics use Heal until HP is over 90%.
+-- Cleric self-Vigor starts below 20% fatigue and stops within 18 fatigue of maximum.
 -- Dragons only cast Dragon Vigor below 50% fatigue, including in empty rooms.
 -- After looting a clear room, Dragons treat to 80% HP before casting Vigor.
 -- Below 33% HP, sit and use Lay Hands until over 80% HP.
@@ -111,7 +111,7 @@ for _, field in ipairs({ "coinsEnabled", "itemsEnabled" }) do
 end
 
 local settings = {
-    vigorBelow = 0.50,
+    dragonVigorBelow = 0.50,
     sitBelow = 0.33,
     resumeAt = 0.80,
     emptyRoomGoal = 0.90,
@@ -2646,6 +2646,11 @@ local function tick()
         return
     end
 
+    local cleric = hunt.canTurn
+    if cleric then
+        hunt.clericVigorActive = combatProfiles.clericVigorActive(fatigue, fatigueMax, hunt.clericVigorActive)
+    end
+
     onRoomChange()
     if nestRestricted() and not nestExits[hunt.room] then return end
     local now = getEpoch()
@@ -2707,11 +2712,9 @@ local function tick()
     local canCast = data.weapon_readied == false
     local nameKey = normalized(name)
     local profile = characterProfile(nameKey)
-    local cleric = hunt.canTurn
     local grindTurning = hunt.grindTurning
     local canLoot = not grindTurning and (not withGroup or hunt.roomClear)
     local isDragon = profile.dragonRecovery
-    local canRecoverWithSpells = cleric or isDragon
     local sitBelow = grindTurning and 0.40 or settings.sitBelow
     local useLayHands = profile.layHands or (grindTurning and cleric)
     local recoverBeforeLook = grindTurning and hunt.inScope and useLayHands
@@ -2754,8 +2757,9 @@ local function tick()
 
     if canLoot and lootNext(now) then return end
     local groupHealer = not grindTurning and profile.groupHealer and cleric and withGroup
+    local deferWeaponFallback = cleric and canCast and energy and hunt.clericVigorActive
     if not grindTurning and not groupHealer and (not isDragon or hunt.target) then
-        if switchWeaponWhenTired(energy, data.weapon_readied) then return end
+        if not deferWeaponFallback and switchWeaponWhenTired(energy, data.weapon_readied) then return end
         if not isDragon and chaseNext() then return end
     end
 
@@ -2767,10 +2771,6 @@ local function tick()
         hunt.treatingWithGroup, hunt.treating, hunt.finishedGroupRest = false, false, not hunt.target
     end
 
-    if not grindTurning and not isDragon and hunt.target and canCast and canRecoverWithSpells
-        and energy and energy < settings.vigorBelow then
-        hunt.recoveringFatigue = true
-    end
     if (grindTurning or hunt.target) and cleric and useLayHands and health < sitBelow and not hunt.recovering then
         hunt.recovering = true
         if grindTurning then
@@ -2831,7 +2831,6 @@ local function tick()
     end
 
     if not hunt.target then
-        hunt.recoveringFatigue = false
         if not grindTurning and hunt.roomClear and canCast and cleric and health <= settings.emptyRoomGoal then
             local spell, waiting = recoverySpell(nameKey, profile.heal, "heal", now)
             if waiting then return end
@@ -2848,10 +2847,9 @@ local function tick()
         return
     end
 
-    local vigorGoal = (grindTurning or isDragon) and settings.vigorBelow or (hunt.recoveringFatigue and settings.resumeAt
-        or (not hunt.target and hunt.roomClear and settings.emptyRoomGoal))
-    local needsVigor = energy and vigorGoal and (energy < vigorGoal or (grindTurning and energy == vigorGoal))
-    if canCast and canRecoverWithSpells and needsVigor
+    local needsVigor = energy and ((cleric and hunt.clericVigorActive)
+        or (not cleric and isDragon and energy < settings.dragonVigorBelow))
+    if canCast and needsVigor
         and (not (grindTurning or isDragon) or now >= hunt.nextVigor) then
         local spell, waiting = recoverySpell(nameKey, profile.vigor, "vigor", now)
         if waiting then return end
@@ -2864,7 +2862,8 @@ local function tick()
             if not grindTurning then return end
         end
     end
-    hunt.recoveringFatigue = false
+    if deferWeaponFallback and not grindTurning and not groupHealer and (not isDragon or hunt.target)
+        and switchWeaponWhenTired(energy, data.weapon_readied) then return end
 
     if not hunt.target then
         if isDragon and chaseNext() then return end
@@ -2949,7 +2948,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.inScope, hunt.readingRoom, hunt.roomClear = false, false, false
     hunt.otherPlayers, hunt.sawOtherPlayer = false, false
     hunt.roomPlayers, hunt.playerList, hunt.restingRoomPlayers, hunt.roomHealers = nil, nil, {}, {}
-    hunt.recovering, hunt.recoveringFatigue, hunt.treating = false, false, false
+    hunt.recovering, hunt.clericVigorActive, hunt.treating = false, false, false
     hunt.treatingWithGroup, hunt.finishedGroupRest = false, false
     hunt.noTreatInjuryHP = nil
     hunt.pendingRecovery, hunt.recoveryHealth = nil, nil
@@ -2981,7 +2980,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         hunt.party = previous.party
         hunt.righteousGlobe = previous.righteousGlobe
         hunt.fatigueFallback, hunt.weaponKeyword = previous.fatigueFallback, previous.weaponKeyword
-        hunt.recovering, hunt.recoveringFatigue = previous.recovering, previous.recoveringFatigue
+        hunt.recovering, hunt.clericVigorActive = previous.recovering, previous.clericVigorActive
     end
     if grindTurning then
         local mode = hunt.grindAttackEnabled and "Turn undead, then attack with wset." or "Attacking off."
@@ -3003,7 +3002,7 @@ function hunt.recoveryState()
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
         weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering,
-        recoveringFatigue = hunt.recoveringFatigue, gear = hunt.gear:snapshot(),
+        clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
     }
 end
 
@@ -3254,7 +3253,7 @@ function hunt.command(action, commandName)
         elseif hunt.roomReadFailed then status = "Room view incomplete after retry. Send look or move to refresh it."
         elseif hunt.recoveryQueueReply and hunt.recoveryQueueReply.warned then status = "Queue clear was not confirmed. Send q c to resync."
         elseif not hunt.inScope or hunt.readingRoom or hunt.lookDeadline then status = "Waiting for a room view in the selected mode."
-        elseif hunt.recovering or hunt.recoveringFatigue or hunt.treating or hunt.treatingWithGroup then status = "Recovering."
+        elseif hunt.recovering or hunt.clericVigorActive or hunt.treating or hunt.treatingWithGroup then status = "Recovering."
         else status = "Target: " .. (hunt.target or "none") .. "." end
         local gearStatus = hunt.running and hunt.gear:status()
         if gearStatus then status = status .. " " .. gearStatus .. "." end
