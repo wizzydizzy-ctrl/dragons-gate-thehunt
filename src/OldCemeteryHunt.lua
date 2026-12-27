@@ -275,19 +275,22 @@ local grindGearOrder = {
     "thick banded bamboo armor",
     "soft brown doeskin armor",
 }
--- Ground selectors observed in player output, expanded to full words where possible.
+-- Ground selectors from player logs and descriptive alternatives for known misses.
 local groundLootKeywords = {
     ["ancient jade eyed jackal sigil"] = "eyed",
     ["copper fishing spear"] = "fishing",
     ["cracked ruddy clay pottery shard"] = "pottery",
     ["crude hand-carved ebony snake figurine"] = "snake",
     ["double-edged copper war blade"] = "war",
+    ["emerald owl figurine"] = "emerald",
     ["finely detailed steelwood owl totem"] = "owl",
     ["frilly black lace barmaid's frock"] = "barmaid's",
+    ["glistening pear cut gem"] = "pear",
     ["glowing holy mark of odarous"] = "mark",
     ["hand-carved mahogany stirring spoon"] = "stirring",
     ["iron frying pan"] = "frying",
     ["large barrel of water"] = "barrel",
+    ["light battle scarred ebony parrying shield"] = "parrying",
     ["long curved bone nose piercing"] = "nose",
     ["miniature snarling coral tiger medallion"] = "tiger",
     ["short gold hatpin"] = "gold",
@@ -296,6 +299,7 @@ local groundLootKeywords = {
     ["shredded green burlap falconer's gloves"] = "falconer's",
     ["simple wooden parrying dagger"] = "parrying",
     ["slightly burnt cotton pot holders"] = "pot",
+    ["small iron animal snare"] = "animal",
     ["small iron cooking pot"] = "cooking",
     ["small quartz divining amulet"] = "divining",
     ["smooth white sharpening stone"] = "sharpening",
@@ -309,6 +313,12 @@ local groundLootKeywords = {
     ["tiny singing ivory bluebird statue"] = "bluebird",
     ["worn leather money belt"] = "money",
     ["yellow suede chamois gloves"] = "glove",
+}
+local groundLootFallbacks = {
+    ["emerald owl figurine"] = "owl",
+    ["glistening pear cut gem"] = "glistening",
+    ["light battle scarred ebony parrying shield"] = "ebony",
+    ["small iron animal snare"] = "iron",
 }
 local consumableLoot = {
     ["acorn"] = true,
@@ -1189,7 +1199,7 @@ local function resetRoomActions()
     hunt.rejectedTargets, hunt.aggressionBlocked, hunt.loot, hunt.liveCounts = {}, {}, {}, {}
     hunt.deadTurnCommands = {}
     hunt.immobilizedTarget, hunt.pendingTurn = nil, nil
-    hunt.pickupTried, hunt.stripTried = {}, {}
+    hunt.pickupTried, hunt.stripTried, hunt.lootMisses = {}, {}, {}
     hunt.lootReadyAt = hunt.lootReadyAt or 0
     hunt.corpse, hunt.mobList, hunt.lastAction, hunt.lastKey = nil, nil, nil, nil
     hunt.combatRequest, hunt.retryTargetAt = nil, nil
@@ -1562,6 +1572,7 @@ local function queuePickup(keyword, fresh, name)
     if keyword == "coin" then
         if not hunt.coinsEnabled then return end
     elseif not hunt.itemsEnabled then return end
+    if name and hunt.lootMisses[name] == 2 then return end
     if fresh then hunt.pickupTried[keyword] = nil end
     if hunt.pickupTried[keyword] or hunt.loot[keyword] then return end
     hunt.loot[keyword] = name or true
@@ -1619,6 +1630,20 @@ local function numberedGroundSelector(keyword, name)
     end
 end
 
+local function safeLootFallback(name)
+    local word = groundLootFallbacks[name]
+    if not word then return end
+    for _, item in ipairs(hunt.groundGear) do
+        if item ~= name then
+            if groundLootKeyword(item) == word then return end
+            for otherWord in item:gmatch("[a-z][a-z0-9'-]*") do
+                if otherWord:sub(1, #word) == word then return end
+            end
+        end
+    end
+    return word
+end
+
 local function containerInfo(description)
     local name = groundItemName(description):gsub("^your%s+", "")
     local state
@@ -1665,8 +1690,10 @@ local function observeGroundPickup(line, prompt)
     local confirmed = name and (name == pending.name or (not pending.name and
         (groundLootKeyword(name) == pending.keyword or (" " .. name .. " "):find(" " .. pending.keyword .. " ", 1, true))))
     local missing = lower:match('^i see no "(.+)" in the room!$')
-    local refused = missing == pending.selector or missing == pending.keyword
+    local word = pending.selector:gsub("^%d+%s+", "")
+    local notFound = missing == pending.selector or missing == word
         or lower == "i don't see what you are referring to."
+    local refused = notFound
         or lower == "no room in your inventory for that object!"
         or lower == "hmmmph!  that's too heavy to lift right now!"
         or lower == "hmmm, it appears to be stuck in place!"
@@ -1677,6 +1704,13 @@ local function observeGroundPickup(line, prompt)
     if confirmed then
         hunt.pickupTried[pending.keyword] = nil
         hunt.checkLoot = hunt.lootEnabled
+    elseif notFound and pending.name and groundLootFallbacks[pending.name] then
+        if not hunt.lootMisses[pending.name] and safeLootFallback(pending.name) then
+            hunt.lootMisses[pending.name] = 1
+            queuePickup(pending.keyword, true, pending.name)
+        else
+            hunt.lootMisses[pending.name] = 2
+        end
     end
 end
 
@@ -2377,10 +2411,20 @@ local function lootNext(now)
         local queued = hunt.loot[keyword]
         if not queued then return false end
         hunt.loot[keyword] = nil
-        local selector = queued == true and keyword or numberedGroundSelector(keyword, queued)
+        local name = type(queued) == "string" and queued or nil
+        local word = keyword
+        if name and hunt.lootMisses[name] then
+            if hunt.lootMisses[name] == 2 then return false end
+            word = safeLootFallback(name)
+            if not word then
+                hunt.lootMisses[name] = 2
+                return false
+            end
+        end
+        local selector = name and numberedGroundSelector(word, name) or (not name and word)
         if not selector then return false end
         hunt.pickupTried[keyword] = true
-        sendGroundPickup(selector, keyword, type(queued) == "string" and queued or nil)
+        sendGroundPickup(selector, keyword, name)
         return true
     end
     for _, keyword in ipairs(pickupOrder) do
