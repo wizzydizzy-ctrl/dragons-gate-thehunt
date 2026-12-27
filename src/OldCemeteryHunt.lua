@@ -120,6 +120,7 @@ local settings = {
     reserveWeaves = 10,
     recoveryReplyTimeout = 12,
     recoveryQueueGrace = 5,
+    roomReplyTimeout = 3,
     combatReplyTimeout = 10,
     runeRefreshInterval = 60,
     actionReplyDelay = 0.20,
@@ -821,12 +822,18 @@ local function observeRecovery(line, delay)
     if delay then
         pending.deadline = math.max(pending.deadline, getEpoch() + delay + settings.recoveryQueueGrace)
     end
-    if pending.kind == "sit" and (line == "You sit down." or line == "You sit up."
+    local posture = pending.kind == "posture" and pending.posture or pending.kind
+    if posture == "sit" and (line == "You sit down." or line == "You sit up."
         or line == "You are already seated!" or line == "You are seated.") then
+        sitting, standing, hunt.lyingDown = true, false, false
         hunt.pendingRecovery, hunt.recoveryResetUsed = nil, false
-    elseif pending.kind == "stand" and (line == "You stand up." or line == "You are already standing!") then
+        if pending.kind == "posture" then releaseActionDelay() end
+    elseif posture == "stand" and (line == "You stand up." or line == "You are already standing!"
+        or line == "You are standing.") then
+        sitting, standing, hunt.lyingDown = false, true, false
         hunt.pendingRecovery, hunt.recovering = nil, false
         hunt.recoveryResetUsed = false
+        if pending.kind == "posture" then releaseActionDelay() end
     elseif pending.kind == "lay hands" then
         if line == "You place your hands upon your chest and pray for a moment." then
             pending.began = true
@@ -843,7 +850,12 @@ local function observeRecovery(line, delay)
         local data = vitals()
         hunt.recoveryHealth = { hp = tonumber(hp), hpMax = tonumber(hpMax), gmcpHP = tonumber(data.hp) }
         hunt.pendingRecovery = nil
-        hunt.recoveryResetUsed = false
+        if hunt.recoveryQueueReply then
+            hunt.recoveryQueueReply = nil
+            hunt.needsLook = true
+        else
+            hunt.recoveryResetUsed = false
+        end
         releaseActionDelay()
     end
 end
@@ -872,7 +884,11 @@ local function waitingForRecovery(now, hp)
         return false
     end
     if now >= pending.deadline then
-        if pending.kind == "health" and pending.attempts < 2 then
+        if pending.kind == "sit" or pending.kind == "stand" then
+            hunt.pendingRecovery = { kind = "posture", posture = pending.kind, position = pending.position,
+                deadline = now + settings.roomReplyTimeout }
+            issue("stat", 0.75, "posture")
+        elseif pending.kind == "health" and pending.attempts < 2 then
             requestRecoveryHealth(now)
             issue("health", 1, "health")
         elseif not hunt.recoveryResetUsed then
@@ -965,6 +981,7 @@ local function resyncGrindQueue()
     hunt.pendingCoinPickup, hunt.pendingGearPickup, hunt.pendingRuneCast = nil, nil, nil
     hunt.combatRequest, hunt.lastAction, hunt.lastKey = nil, nil, nil
     hunt.readingRoom, hunt.lookDeadline, hunt.retryTargetAt = false, nil, nil
+    hunt.roomReadDeadline, hunt.roomReadRetried, hunt.roomReadFailed = nil, nil, nil
     hunt.mobList, hunt.playerList, hunt.groundText = nil, nil, nil
     hunt.corpse, hunt.grindCorpse = nil, nil
     refreshTarget()
@@ -986,6 +1003,8 @@ local function resetRoomActions()
     hunt.freshOrkDrops = nil
     hunt.ignoredContainerKeywords = {}
     hunt.checkLoot, hunt.collectDrops, hunt.groundText, hunt.lookDeadline = false, false, nil, nil
+    hunt.roomReadDeadline, hunt.roomReadRetried, hunt.roomReadFailed = nil, nil, nil
+    hunt.confirmedStripLoot = nil
     hunt.skeletonRoom, hunt.groundCoins, hunt.pendingCoinPickup = false, {}, nil
     hunt.groundGear, hunt.pendingGearPickup, hunt.skippedGear = {}, nil, {}
     hunt.skeletonCorpses, hunt.grindCorpse, hunt.grindStrip = {}, nil, nil
@@ -1041,6 +1060,8 @@ local function onRoomTitle(title)
     for _, item in ipairs(hunt.groundContainers) do removeQueuedPickup(item.keyword) end
     hunt.groundContainers, hunt.ignoredContainerKeywords = {}, {}
     hunt.lookDeadline = nil
+    hunt.roomReadDeadline = getEpoch() + settings.roomReplyTimeout
+    if hunt.roomReadFailed then hunt.roomReadFailed, hunt.roomReadRetried = nil, nil end
     hunt.liveCounts, hunt.livingMobCount, hunt.hasPet = {}, 0, false
     hunt.retryTargetAt = nil
     setTarget(nil)
@@ -1305,7 +1326,7 @@ end
 
 local function readTacticalRank(line)
     local recovery = hunt.rankRecovery
-    if not recovery or recovery.tried ~= "tac" or recovery.pending or recovery.required or getEpoch() > recovery.tacDeadline
+    if not recovery or hunt.lastAction ~= "tactical" or recovery.tried ~= "tac" or recovery.pending or recovery.required
         or hunt.readingRoom or hunt.targetIdentity ~= recovery.identity then return end
 
     if line == "Standing in this rank is:" or line == "Standing in this rank are:" then
@@ -1492,7 +1513,10 @@ local function scanLoot(line)
             return
         end
         local keyword = lootKeyword(drop, true)
-        if keyword and state ~= "broken" then queuePickup(keyword, true) end
+        if keyword and state ~= "broken" then
+            queuePickup(keyword, true)
+            if keyword == "coin" and hunt.loot.coin then hunt.confirmedStripLoot = true end
+        end
         return
     end
 
@@ -1716,6 +1740,9 @@ local function onOutput(line)
                 hunt.pursuit = nil
             end
         end
+        if hunt.readingRoom then
+            hunt.roomReadDeadline, hunt.roomReadRetried, hunt.roomReadFailed = nil, nil, nil
+        end
         hunt.readingRoom, hunt.mobList, hunt.playerList = false, nil, nil
         return
     end
@@ -1860,6 +1887,7 @@ local function onOutput(line)
         end
     elseif hunt.lastAction == "pickup" and (line:match('^I see no ".+" in the room!$')
         or line == "Hmmmph!  That's too heavy to lift right now!") then
+        hunt.confirmedStripLoot = nil
         releaseActionDelay()
     elseif line:match("^You pick up ") then
         local item = line:match("^You pick up .+ (%a+)%.?$")
@@ -1868,6 +1896,7 @@ local function onOutput(line)
             -- Drain the known loot before checking for another stack of the same type.
             hunt.pickupTried[hunt.lastKey] = nil
             hunt.checkLoot = hunt.lootEnabled
+            hunt.confirmedStripLoot = nil
             releaseActionDelay()
         end
     elseif line:match("^The .+ turns to dust%.$") then
@@ -1925,7 +1954,7 @@ function hunt.stop(reason)
 end
 
 local function lookRoom(now)
-    hunt.needsLook, hunt.roomClear, hunt.lookDeadline = false, false, now + 3
+    hunt.needsLook, hunt.roomClear, hunt.lookDeadline = false, false, now + settings.roomReplyTimeout
     issue("look", 1, "look")
 end
 
@@ -1938,6 +1967,7 @@ local function stripCorpse()
         hunt.grindStrip, hunt.grindCorpse = attempt, nil
     else
         hunt.stripTried[corpse] = true
+        hunt.confirmedStripLoot = nil
         if hunt.itemsEnabled and (corpse == "ork" or corpse:match(" ork$")) then
             local present = {}
             for _, item in ipairs(hunt.groundContainers) do present[item.keyword] = true end
@@ -2510,14 +2540,35 @@ local function tick()
     if hunt.lastAction == "escape" and hunt.pendingDirection then rejectCrowdExit() end
     local queueReply = hunt.recoveryQueueReply
     if queueReply then
-        if now >= queueReply.deadline and not queueReply.warned then
-            queueReply.warned = true
-            message("Queue clear was not confirmed. Use q c to resync GrindTurning.")
+        if now >= queueReply.deadline then
+            if not queueReply.probed then
+                queueReply.probed, queueReply.deadline = true, now + settings.recoveryReplyTimeout
+                requestRecoveryHealth(now)
+                issue("health", 1, "health")
+            elseif not queueReply.warned then
+                queueReply.warned = true
+                message("Queue clear and health check were not confirmed. Use q c to resync GrindTurning.")
+            end
         end
         return
     end
     if hunt.grindTurning and waitingForRecovery(now, hp) then return end
-    if hunt.readingRoom then return end
+    local canRecoverWithoutRoom = hunt.grindTurning and hunt.inScope
+        and (hunt.recovering or hp / hpMax < 0.40)
+    local roomDeadline = hunt.roomReadDeadline or hunt.lookDeadline
+    if roomDeadline then
+        if now < roomDeadline then return end
+        hunt.readingRoom, hunt.mobList, hunt.playerList = false, nil, nil
+        hunt.roomReadDeadline, hunt.lookDeadline = nil, nil
+        if not hunt.roomReadRetried then
+            hunt.roomReadRetried, hunt.needsLook, hunt.lookAfter = true, true, 0
+            if not canRecoverWithoutRoom then lookRoom(now); return end
+        else
+            hunt.roomReadFailed, hunt.needsLook = true, true
+            message("Room view incomplete after retry. Send look or move to refresh it.")
+        end
+    end
+    if hunt.roomReadFailed and not canRecoverWithoutRoom then return end
     if hunt.grindAction then
         if now < hunt.grindAction.deadline and hp / hpMax >= 0.40 and not hunt.recovering then return end
         hunt.grindAction = nil
@@ -2552,10 +2603,6 @@ local function tick()
     local recoverBeforeLook = grindTurning and hunt.inScope and useLayHands
         and (hunt.recovering or health < sitBelow)
 
-    if hunt.lookDeadline then
-        if now < hunt.lookDeadline then return end
-        hunt.lookDeadline, hunt.needsLook = nil, true
-    end
     if not hunt.target and hunt.retryTargetAt and now >= hunt.retryTargetAt then
         hunt.retryTargetAt, hunt.needsLook = nil, true
     end
@@ -2565,7 +2612,13 @@ local function tick()
             and not fresh.onGround[hunt.orkContainers[1].keyword])) then
         if lootOrkContainer(now, true) then return end
     end
+    if canLoot and hunt.inScope and hunt.confirmedStripLoot and hunt.loot.coin then
+        hunt.confirmedStripLoot, hunt.loot.coin, hunt.pickupTried.coin = nil, nil, true
+        issue("get coin", 1.25, "pickup", "coin")
+        return
+    end
     if hunt.needsLook and not recoverBeforeLook then
+        if hunt.roomReadFailed then return end
         if now < hunt.lookAfter then return end
         lookRoom(now)
         return
@@ -3069,7 +3122,9 @@ function hunt.command(action, commandName)
             local party = currentParty()
             status = hunt.walk and not (party and party.leader) and "Another player is in the room. Walking only."
                 or "Paused while another player is in the room."
-        elseif not hunt.inScope or hunt.readingRoom then status = "Waiting for a room view in the selected mode."
+        elseif hunt.roomReadFailed then status = "Room view incomplete after retry. Send look or move to refresh it."
+        elseif hunt.recoveryQueueReply and hunt.recoveryQueueReply.warned then status = "Queue clear was not confirmed. Send q c to resync."
+        elseif not hunt.inScope or hunt.readingRoom or hunt.lookDeadline then status = "Waiting for a room view in the selected mode."
         elseif hunt.recovering or hunt.recoveringFatigue or hunt.treating or hunt.treatingWithGroup then status = "Recovering."
         else status = "Target: " .. (hunt.target or "none") .. "." end
         local lines = {
@@ -3177,11 +3232,12 @@ local ok, err = pcall(function()
             end
             local position = tonumber(data.position)
             if pending and position ~= pending.position then
-                if pending.kind == "sit" and position == 2 then
+                local posture = pending.kind == "posture" and pending.posture or pending.kind
+                if posture == "sit" and position == 2 then
                     sitting, standing, hunt.lyingDown = true, false, false
                     hunt.pendingRecovery, hunt.recoveryResetUsed = nil, false
                     releaseActionDelay()
-                elseif pending.kind == "stand" and position == 0 then
+                elseif posture == "stand" and position == 0 then
                     sitting, standing, hunt.lyingDown = false, true, false
                     hunt.pendingRecovery, hunt.recovering, hunt.recoveryResetUsed = nil, false, false
                     releaseActionDelay()
