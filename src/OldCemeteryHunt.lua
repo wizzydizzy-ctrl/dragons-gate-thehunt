@@ -270,6 +270,42 @@ local grindGearOrder = {
     "light slick hard snakeskin vest",
     "coat of arms emblazoned iron shield",
     "thick banded bamboo armor",
+    "soft brown doeskin armor",
+}
+-- Ground selectors observed in player output, expanded to full words where possible.
+local groundLootKeywords = {
+    ["ancient jade eyed jackal sigil"] = "eyed",
+    ["copper fishing spear"] = "fishing",
+    ["cracked ruddy clay pottery shard"] = "pottery",
+    ["crude hand-carved ebony snake figurine"] = "snake",
+    ["double-edged copper war blade"] = "war",
+    ["finely detailed steelwood owl totem"] = "owl",
+    ["frilly black lace barmaid's frock"] = "barmaid's",
+    ["glowing holy mark of odarous"] = "mark",
+    ["hand-carved mahogany stirring spoon"] = "stirring",
+    ["iron frying pan"] = "frying",
+    ["large barrel of water"] = "barrel",
+    ["long curved bone nose piercing"] = "nose",
+    ["miniature snarling coral tiger medallion"] = "tiger",
+    ["short gold hatpin"] = "gold",
+    ["short iron frying pan"] = "frying",
+    ["short simple wooden throwing dagger"] = "throwing",
+    ["shredded green burlap falconer's gloves"] = "falconer's",
+    ["simple wooden parrying dagger"] = "parrying",
+    ["slightly burnt cotton pot holders"] = "pot",
+    ["small iron cooking pot"] = "cooking",
+    ["small quartz divining amulet"] = "divining",
+    ["smooth white sharpening stone"] = "sharpening",
+    ["square headed copper war hammer"] = "war",
+    ["steel tipped leather torture whip"] = "torture",
+    ["stone tribal pendant"] = "tribal",
+    ["swirled pearlescent nautilus shell"] = "nautilus",
+    ["tall white cotton chef's hat"] = "chef's",
+    ["tattered vellum restaurant menu"] = "restaurant",
+    ["thick leather bound journal"] = "bound",
+    ["tiny singing ivory bluebird statue"] = "bluebird",
+    ["worn leather money belt"] = "money",
+    ["yellow suede chamois gloves"] = "glove",
 }
 local fatigueWeapons = { "mace", "spear" }
 local priorityLoot = {}
@@ -1025,7 +1061,7 @@ local function resetRoomActions()
     hunt.corpse, hunt.mobList, hunt.lastAction, hunt.lastKey = nil, nil, nil, nil
     hunt.combatRequest, hunt.retryTargetAt = nil, nil
     hunt.rangeCommand, hunt.rankRecovery = nil, nil
-    hunt.exits, hunt.lootOrder = {}, {}
+    hunt.exits, hunt.lootOrder, hunt.strippedItems = {}, {}, {}
     hunt.orkContainers, hunt.groundContainers, hunt.containerWork, hunt.discardedContainers = {}, {}, nil, {}
     hunt.freshOrkDrops = nil
     hunt.ignoredContainerKeywords = {}
@@ -1086,6 +1122,9 @@ local function onRoomTitle(title)
     hunt.grindCorpse = nil
     hunt.groundText, hunt.checkLoot = nil, false
     hunt.groundCoins, hunt.groundGear = {}, {}
+    for keyword, queued in pairs(hunt.loot) do
+        if type(queued) == "string" then removeQueuedPickup(keyword) end
+    end
     for _, item in ipairs(hunt.groundContainers) do removeQueuedPickup(item.keyword) end
     hunt.groundContainers, hunt.ignoredContainerKeywords = {}, {}
     hunt.lookDeadline = nil
@@ -1386,28 +1425,49 @@ local function readTacticalRank(line)
     end
 end
 
-local function queuePickup(keyword, fresh)
+local function queuePickup(keyword, fresh, name)
     if keyword == "coin" then
         if not hunt.coinsEnabled then return end
     elseif not hunt.itemsEnabled then return end
     if fresh then hunt.pickupTried[keyword] = nil end
     if hunt.pickupTried[keyword] or hunt.loot[keyword] then return end
-    hunt.loot[keyword] = true
+    hunt.loot[keyword] = name or true
     if not priorityLoot[keyword] then hunt.lootOrder[#hunt.lootOrder + 1] = keyword end
 end
 
-local function lootKeyword(description, anyDrop)
-    description = description:gsub("%s+", " "):gsub("%s+$", "")
-    if description:match("%f[%a]coins?%s*$") then return "coin" end
-    if description:find("steel tipped leather torture whip", 1, true) then return "torture" end
-    local name = description:gsub("^open%s+", ""):gsub("^closed%s+", "")
-    local keyword = objectKeywords[name] or description:match("%f[%a]([a-z][a-z0-9'-]*)$")
-    if keyword and (priorityLoot[keyword] or anyDrop) then return keyword end
+local function groundItemName(description)
+    return normalized(description):gsub("%s+", " "):gsub("^%d+%s+", "")
+        :gsub("^a pair of%s+", ""):gsub("^a set of%s+", "")
+        :gsub("^a%s+", ""):gsub("^an%s+", ""):gsub("^some%s+", ""):gsub("^the%s+", "")
 end
 
-local function groundItemName(description)
-    return normalized(description):gsub("%s+", " "):gsub("^a%s+", ""):gsub("^an%s+", "")
-        :gsub("^some%s+", ""):gsub("^the%s+", ""):gsub("^%d+%s+", "")
+local function groundLootName(description)
+    return (groundItemName(description):gsub("^open%s+", ""):gsub("^closed%s+", ""))
+end
+
+local function groundLootKeyword(name)
+    if name:match("%f[%a]coins?$") then return "coin" end
+    if name:match("^quiver of ") then return "quiver" end
+    return groundLootKeywords[name] or objectKeywords[name] or name:match("%f[%a]([a-z][a-z0-9'-]*)$")
+end
+
+local function lootKeyword(name, anyDrop)
+    local keyword = groundLootKeyword(name)
+    if keyword and (priorityLoot[keyword] or anyDrop) then return keyword end
+    for _, gear in ipairs(grindGearOrder) do
+        if name == gear then return keyword end
+    end
+end
+
+local function numberedGroundSelector(keyword, name)
+    local ordinal = 0
+    for _, item in ipairs(hunt.groundGear) do
+        if item == name or groundLootKeyword(item) == keyword
+            or (" " .. item .. " "):find(" " .. keyword .. " ", 1, true) then
+            ordinal = ordinal + 1
+        end
+        if item == name then return ordinal == 1 and keyword or ordinal .. " " .. keyword end
+    end
 end
 
 local function containerInfo(description)
@@ -1513,6 +1573,13 @@ local function observeContainerWork(line, prompt)
     releaseActionDelay()
 end
 
+local function removeGroundItem(description)
+    local name = groundLootName(description)
+    for index, item in ipairs(hunt.groundGear) do
+        if item == name then table.remove(hunt.groundGear, index); return end
+    end
+end
+
 local function scanLoot(line)
     if hunt.grindTurning then
         if not hunt.readingRoom or not (hunt.grindCoinsEnabled or hunt.grindItemsEnabled) then return end
@@ -1526,6 +1593,7 @@ local function scanLoot(line)
     end
     local taken = not hunt.grindTurning and line:match("^.+ just picked up (.+)%.$")
     if taken then
+        removeGroundItem(taken)
         local name = containerInfo(taken)
         for index, drop in ipairs(hunt.orkContainers) do
             if drop.name == name then table.remove(hunt.orkContainers, index); break end
@@ -1541,10 +1609,13 @@ local function scanLoot(line)
             hunt.orkContainers[#hunt.orkContainers + 1] = { name = name, keyword = keyword }
             return
         end
-        local keyword = lootKeyword(drop, true)
-        if keyword and state ~= "broken" then
-            queuePickup(keyword, true)
-            if keyword == "coin" and hunt.loot.coin then hunt.confirmedStripLoot = true end
+        local label = groundLootName(drop)
+        local selector = keyword or lootKeyword(label, true)
+        if selector and state ~= "broken" then
+            local item = not name and selector ~= "coin" and label or nil
+            if hunt.itemsEnabled and item then hunt.strippedItems[item] = true end
+            queuePickup(selector, true, item)
+            if selector == "coin" and hunt.loot.coin then hunt.confirmedStripLoot = true end
         end
         return
     end
@@ -1558,27 +1629,33 @@ local function scanLoot(line)
     local items = text:match("^(.-)%s+is here[.!]$") or text:match("^(.-)%s+are here[.!]$")
     if not items then return end
     local function separate(separator, article)
-        if article == "a" or article == "an" or article == "some" then return "\n" .. article .. " " end
+        if article == "a" or article == "an" or article == "some" or article:match("^%d+$") then
+            return "\n" .. article .. " "
+        end
         return separator .. article .. " "
     end
     if hunt.grindTurning then
         items = items:gsub(",?%s+and%s+", "\n"):gsub(",%s+", "\n")
     else
-        items = items:gsub("(,?%s+and%s+)(%a+)%s+", separate):gsub("(,%s+)(%a+)%s+", separate)
+        items = items:gsub("(,?%s+and%s+)(%w+)%s+", separate):gsub("(,%s+)(%w+)%s+", separate)
     end
     for description in items:gmatch("[^\n]+") do
         if hunt.grindTurning then
-            local name = groundItemName(description)
+            local name = groundLootName(description)
             if description:match("%f[%a]coins?%s*$") then
                 if hunt.grindCoinsEnabled then hunt.groundCoins[#hunt.groundCoins + 1] = name end
             elseif hunt.grindItemsEnabled and hunt.roomTitle == "Haunted House, Wet Bar" then
                 hunt.groundGear[#hunt.groundGear + 1] = name
             end
         else
-            local article, item = description:match("^%s*(%a+)%s+(.+)$")
-            if article == "a" or article == "an" or article == "some" then
-                local name, container, state, backpack = containerInfo(item)
-                local keyword = lootKeyword(item, hunt.collectDrops)
+            local article = description:match("^%s*(%w+)%s+")
+            if article == "a" or article == "an" or article == "some" or (article and article:match("^%d+$")) then
+                local label = groundLootName(description)
+                local name, container, state, backpack = containerInfo(description)
+                local keyword = lootKeyword(label, hunt.collectDrops or hunt.strippedItems[label])
+                if hunt.readingRoom or (keyword and not numberedGroundSelector(keyword, label)) then
+                    hunt.groundGear[#hunt.groundGear + 1] = label
+                end
                 local trackedContainer
                 if container then
                     for _, drop in ipairs(hunt.orkContainers) do
@@ -1595,7 +1672,7 @@ local function scanLoot(line)
                     }
                 end
                 if keyword and not backpack and not trackedContainer and not hunt.ignoredContainerKeywords[keyword] then
-                    queuePickup(keyword)
+                    queuePickup(keyword, false, not container and keyword ~= "coin" and label or nil)
                 end
             end
         end
@@ -1869,7 +1946,7 @@ local function onOutput(line)
             hunt.pendingCoinPickup, hunt.groundCoins = nil, {}
             releaseActionDelay()
         elseif hunt.pendingGearPickup and (noRoom or tooHeavy
-            or missing == hunt.pendingGearPickup.keyword) then
+            or missing == hunt.pendingGearPickup.keyword or missing == hunt.pendingGearPickup.selector) then
             hunt.skippedGear[hunt.pendingGearPickup.name] = true
             hunt.pendingGearPickup = nil
             releaseActionDelay()
@@ -1956,8 +2033,12 @@ local function onOutput(line)
         hunt.confirmedStripLoot = nil
         releaseActionDelay()
     elseif line:match("^You pick up ") then
-        local item = line:match("^You pick up .+ (%a+)%.?$")
-        if item == "mace" or item == "spear" then hunt.fatigueWeaponAttempt = 0 end
+        local picked = line:match("^You pick up (.+)%.$")
+        if picked then
+            local noun = picked:match(" (%a+)$")
+            if noun == "mace" or noun == "spear" then hunt.fatigueWeaponAttempt = 0 end
+            if not hunt.grindTurning then removeGroundItem(picked) end
+        end
         if hunt.lastAction == "pickup" then
             -- Drain the known loot before checking for another stack of the same type.
             hunt.pickupTried[hunt.lastKey] = nil
@@ -2106,18 +2187,21 @@ local function lootNext(now)
     if not hunt.lootEnabled then return false end
     if lootOrkContainer(now) then return true end
     if hunt.corpse then stripCorpse(); return true end
-    for _, keyword in ipairs(pickupOrder) do
-        if hunt.loot[keyword] then
-            hunt.loot[keyword], hunt.pickupTried[keyword] = nil, true
-            issue("get " .. keyword, 1.25, "pickup", keyword)
-            return true
-        end
-    end
-    local keyword = table.remove(hunt.lootOrder, 1)
-    if keyword then
-        hunt.loot[keyword], hunt.pickupTried[keyword] = nil, true
-        issue("get " .. keyword, 1.25, "pickup", keyword)
+    local function pick(keyword)
+        local queued = hunt.loot[keyword]
+        if not queued then return false end
+        hunt.loot[keyword] = nil
+        local selector = queued == true and keyword or numberedGroundSelector(keyword, queued)
+        if not selector then return false end
+        hunt.pickupTried[keyword] = true
+        issue("get " .. selector, 1.25, "pickup", keyword)
         return true
+    end
+    for _, keyword in ipairs(pickupOrder) do
+        if pick(keyword) then return true end
+    end
+    while #hunt.lootOrder > 0 do
+        if pick(table.remove(hunt.lootOrder, 1)) then return true end
     end
     if hunt.checkLoot then
         hunt.checkLoot = false
@@ -2152,18 +2236,13 @@ local function grindLootNext(now)
 
     if not hunt.grindItemsEnabled or hunt.gearInventoryFull then return false end
     for _, name in ipairs(grindGearOrder) do
-        local keyword = objectKeywords[name]
+        local keyword = groundLootKeyword(name)
         if not hunt.skippedGear[name] then
-            local ordinal = 0
-            for _, item in ipairs(hunt.groundGear) do
-                -- Count competing ground objects with the same keyword, such as bamboo armor.
-                if item == name or lootKeyword(item, true) == keyword then ordinal = ordinal + 1 end
-                if item == name then
-                    local selector = ordinal == 1 and keyword or ordinal .. " " .. keyword
-                    hunt.pendingGearPickup = { name = name, deadline = now + 4, keyword = keyword }
-                    issue("get " .. selector, 1.25, "gear pickup")
-                    return true
-                end
+            local selector = keyword and numberedGroundSelector(keyword, name)
+            if selector then
+                hunt.pendingGearPickup = { name = name, deadline = now + 4, keyword = keyword, selector = selector }
+                issue("get " .. selector, 1.25, "gear pickup")
+                return true
             end
         end
     end
@@ -2595,13 +2674,14 @@ local function chooseAttackSpell(name)
     return chosen, false
 end
 
-local function needsTurn()
+local function needsTurn(fatigue)
     return turningEnabled() and hunt.targetIsUndead
+        and (hunt.grindTurning or (fatigue and fatigue >= 6))
         and (hunt.immobilizedTarget ~= hunt.targetIdentity or (hunt.grindTurning and not hunt.grindAttackEnabled))
 end
 
-local function attackNext(readied)
-    if needsTurn() then
+local function attackNext(readied, fatigue)
+    if needsTurn(fatigue) then
         if ensureRighteousGlobe() then return end
         hunt.pendingTurn = hunt.targetIdentity
         issue("turn " .. hunt.target, 5.25, "turn", hunt.targetIdentity)
@@ -2801,7 +2881,7 @@ local function tick()
 
     if hunt.needsLook then return end
     if grindTurning and grindLootNext(now) then return end
-    local canEngage = not grindTurning or hunt.grindAttackEnabled or needsTurn()
+    local canEngage = not grindTurning or hunt.grindAttackEnabled or needsTurn(fatigue)
     local recovery = hunt.rankRecovery
     if canEngage and recovery and recovery.identity == hunt.targetIdentity and recovery.required then
         if ensureRighteousGlobe() then return end
@@ -2874,7 +2954,7 @@ local function tick()
 
     if recovery and recovery.identity == hunt.targetIdentity and (recovery.tried == "retry" or recovery.tried == "both") then
         hunt.rankRecovery = nil
-        attackNext(data.weapon_readied)
+        attackNext(data.weapon_readied, fatigue)
     elseif recovery and recovery.identity == hunt.targetIdentity and recovery.pending == "tac" then
         recovery.tried, recovery.pending, recovery.tacDeadline = "tac", nil, now + settings.tacticalReplyTimeout
         issue("tac", settings.rankReplyDelay, "tactical", hunt.targetIdentity)
@@ -2895,7 +2975,7 @@ local function tick()
         hunt.rangeCommand = nil
         issue(command, 2, "range", hunt.targetIdentity)
     else
-        attackNext(data.weapon_readied)
+        attackNext(data.weapon_readied, fatigue)
     end
 end
 
@@ -3056,6 +3136,7 @@ local function updateHuntLoot()
             if keyword ~= "coin" then hunt.loot[keyword] = nil end
         end
         hunt.lootOrder, hunt.orkContainers, hunt.containerWork, hunt.freshOrkDrops = {}, {}, nil, nil
+        hunt.strippedItems = {}
     end
     if not hunt.lootEnabled then
         hunt.corpse, hunt.collectDrops, hunt.groundText = nil, false, nil
