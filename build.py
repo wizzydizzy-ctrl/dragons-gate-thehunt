@@ -83,8 +83,13 @@ def build(name, version, output, local_data=False):
     prefix = f"https://github.com/{OWNER}/{repo}/releases/"
     output.mkdir(parents=True, exist_ok=True)
     catalogs = HERE.parent if local_data else HERE / "data"
-    data = [f"    {key} = {lua_data(catalogs / (key + '.lua'))}," for key in TABLES]
+    tables = TABLES + (["DragonGateLootValues"] if name in ("TheHunt", "GrindTurning") else [])
+    data = [f"    {key} = {lua_data(catalogs / (key + '.lua'))}," for key in tables]
     data.extend(f"    {Path(filename).stem} = {lua_data(source_path(filename))}," for filename in SHARED_SOURCES)
+    if name in ("TheHunt", "GrindTurning"):
+        shared_catalog = HERE / "data" / "DragonGateLootWords.lua"
+        data.append("    DragonGateLootWords = " + lua_function(shared_catalog) + ",")
+        data.append("    DragonGateItemSelectors = " + lua_data(HERE / "data" / "DragonGateItemSelectors.lua") + ",")
     config = ", ".join(f"{key} = {json.dumps(value)}" for key, value in {
         "name": name, "version": version, "repository": repo,
     }.items())

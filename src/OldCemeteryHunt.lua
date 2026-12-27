@@ -63,8 +63,16 @@ end
 local catalog = loadData("DragonGateSpellCatalog")
 local monsterKeywords = loadData("DragonGateMonsterCatalog")
 local objectKeywords = loadData("DragonGateObjectCatalog")
+local lootValues = packaged and packaged.data.DragonGateLootValues or {}
+if not packaged and directory then
+    local loadValues = loadfile(directory .. "DragonGateLootValues.lua")
+    if loadValues then lootValues = loadValues() end
+end
 local combatProfiles = loadData("DragonGateCombatProfiles")
 local gearReplacement = loadData("DragonGateGearReplacement")
+local itemSelectors = packaged and packaged.data.DragonGateItemSelectors or {}
+local sharedLootWords = packaged and packaged.sharedLootWords
+
 
 -- Preserve the callable hunt until the replacement has registered its handlers.
 local previousHunt = not packaged and OldCemeteryHunt or nil
@@ -313,6 +321,11 @@ local groundLootKeywords = {
     ["tiny singing ivory bluebird statue"] = "bluebird",
     ["worn leather money belt"] = "money",
     ["yellow suede chamois gloves"] = "glove",
+}
+local excludedLootWords = {
+    all = true, everything = true, anything = true, any = true, coin = true, coins = true,
+    ["and"] = true, of = true, with = true, from = true, ["for"] = true, ["in"] = true, on = true,
+    the = true, some = true, open = true, closed = true, broken = true, locked = true,
 }
 local groundLootFallbacks = {
     ["glistening pear cut gem"] = "glistening",
@@ -1204,6 +1217,7 @@ local function resetRoomActions()
     hunt.combatRequest, hunt.retryTargetAt = nil, nil
     hunt.rangeCommand, hunt.rankRecovery = nil, nil
     hunt.exits, hunt.lootOrder, hunt.strippedItems = {}, {}, {}
+    hunt.autoDroppedLoot, hunt.lootSwap, hunt.swapTarget, hunt.swapTried = {}, nil, nil, nil
     hunt.orkContainers, hunt.groundContainers, hunt.containerWork, hunt.discardedContainers = {}, {}, nil, {}
     hunt.freshOrkDrops = nil
     hunt.ignoredContainerKeywords = {}
@@ -1570,10 +1584,17 @@ end
 local function queuePickup(keyword, fresh, name)
     if keyword == "coin" then
         if not hunt.coinsEnabled then return end
-    elseif not hunt.itemsEnabled or hunt.gearInventoryFull then return end
-    if name and hunt.lootMisses[name] == 2 then return end
+    elseif not hunt.itemsEnabled or (name and hunt.autoDroppedLoot[name]) then return end
+    local misses = name and hunt.lootMisses[name]
+    if misses and misses.exhausted then return end
     if fresh then hunt.pickupTried[keyword] = nil end
-    if hunt.pickupTried[keyword] or hunt.loot[keyword] then return end
+    if hunt.pickupTried[keyword] then return end
+    if hunt.loot[keyword] then
+        local current = hunt.loot[keyword]
+        local nextValue, currentValue = lootValues[name], lootValues[current]
+        if nextValue and (not currentValue or nextValue.cost > currentValue.cost) then hunt.loot[keyword] = name end
+        return
+    end
     hunt.loot[keyword] = name or true
     if not priorityLoot[keyword] then hunt.lootOrder[#hunt.lootOrder + 1] = keyword end
 end
@@ -1611,8 +1632,9 @@ end
 
 local function lootKeyword(name, anyDrop)
     if name == "bar" or isFoodOrDrink(name) then return end
+    if name:match("%f[%a]coins?$") then return "coin" end
     local keyword = groundLootKeyword(name)
-    if keyword and (priorityLoot[keyword] or anyDrop) then return keyword end
+    if keyword and not excludedLootWords[keyword] and (priorityLoot[keyword] or anyDrop) then return keyword end
     for _, gear in ipairs(grindGearOrder) do
         if name == gear then return keyword end
     end
@@ -1629,18 +1651,49 @@ local function numberedGroundSelector(keyword, name)
     end
 end
 
-local function safeLootFallback(name)
-    local word = groundLootFallbacks[name]
-    if not word then return end
-    for _, item in ipairs(hunt.groundGear) do
-        if item ~= name then
-            if groundLootKeyword(item) == word then return end
-            for otherWord in item:gmatch("[a-z][a-z0-9'-]*") do
-                if otherWord:sub(1, #word) == word then return end
+local learnedLootKeywords = sharedLootWords and sharedLootWords.pickup
+    or (previousHunt and previousHunt.lootKeywords) or {}
+hunt.lootKeywords = learnedLootKeywords
+
+local function maySelectLoot(item, word)
+    if groundLootKeyword(item) == word or learnedLootKeywords[item] == word then return true end
+    for otherWord in item:gmatch("[a-z][a-z0-9'-]*") do
+        if otherWord:sub(1, #word) == word then return true end
+    end
+    return false
+end
+
+local function chooseLootWord(name, keyword)
+    local misses = hunt.lootMisses[name] or {}
+    if misses.exhausted then return end
+    local function usable(word, unique)
+        if not word or #word < 2 or misses[word] or excludedLootWords[word] then return false end
+        for _, item in ipairs(hunt.groundGear) do
+            if item ~= name and (unique or isFoodOrDrink(item)
+                or item:match("%f[%a]backpacks?%f[%A]") or hunt.discardedContainers[item])
+                and maySelectLoot(item, word) then return false end
+        end
+        return true
+    end
+    local learned = learnedLootKeywords[name]
+    if type(learned) == "string" and learned:match("^[a-z][a-z0-9'-]+$")
+        and usable(learned, learned ~= keyword) then return learned end
+    if usable(keyword, false) then return keyword end
+    local row = itemSelectors[name]
+    for _, word in ipairs(row and row.ground or {}) do
+        if name:find(word, 1, true) and usable(word, true) then
+            for fullWord in name:gmatch("[a-z][a-z0-9'-]*") do
+                if fullWord:sub(1, #word) == word and usable(fullWord, true) then return fullWord end
             end
         end
     end
-    return word
+    local fallback = groundLootFallbacks[name]
+    if usable(fallback, true) then return fallback end
+    local words = {}
+    for word in name:gmatch("[a-z][a-z0-9'-]*") do words[#words + 1] = word end
+    for index = #words, 1, -1 do
+        if usable(words[index], true) then return words[index] end
+    end
 end
 
 local function containerInfo(description)
@@ -1657,10 +1710,16 @@ local function containerInfo(description)
     if containerKeywords[keyword] or backpack then return name, keyword, state, backpack end
 end
 
+local function sendLootCommand(command, action, keyword)
+    hunt.sendingLoot = true
+    issue(command, 0, action, keyword)
+    hunt.sendingLoot = nil
+end
+
 local function sendGroundPickup(selector, keyword, name)
     hunt.pickupRequest = { selector = selector, keyword = keyword, name = name,
         deadline = getEpoch() + settings.lootReplyTimeout }
-    issue("get " .. selector, 0, "pickup", keyword)
+    sendLootCommand("get " .. selector, "pickup", keyword)
 end
 
 local function observeGroundPickup(line, prompt)
@@ -1671,7 +1730,7 @@ local function observeGroundPickup(line, prompt)
     local inventoryFull = lower == "no room in your inventory for that object!"
     if inventoryFull and (not pending or not pending.draining) and not hunt.gearInventoryFull then
         hunt.gearInventoryFull = true
-        message("Inventory full. Item pickup paused.")
+        message("Inventory full. Checking for a more valuable pickup.")
     end
     local cleared = lower == "** command queue cleared."
     local overflow = lower:match("^%* type%-ahead queue full%.")
@@ -1704,24 +1763,118 @@ local function observeGroundPickup(line, prompt)
     if not confirmed and not refused then return end
     hunt.pickupRequest, hunt.confirmedStripLoot = nil, nil
     hunt.lootReadyAt = getEpoch() + settings.lootReplyDelay
+    if inventoryFull and pending.name then
+        local value = lootValues[pending.name]
+        if value and value.cost > 0 then
+            hunt.swapTarget = pending.name
+            hunt.pickupTried[pending.keyword] = nil
+        end
+    end
     if confirmed then
         hunt.pickupTried[pending.keyword] = nil
         hunt.checkLoot = hunt.lootEnabled
+        if pending.name then
+            hunt.lootMisses[pending.name] = nil
+            if not pending.interleaved and #pending.name <= 120 and word:match("^[a-z][a-z0-9'-]+$")
+                and not excludedLootWords[word] and learnedLootKeywords[pending.name] ~= word then
+                if sharedLootWords then sharedLootWords.remember("pickup", pending.name, word)
+                else learnedLootKeywords[pending.name] = word end
+            end
+        end
+    elseif pending.name and refused and not inventoryFull and not notFound then
+        hunt.lootMisses[pending.name] = { exhausted = true }
     elseif notFound and pending.name then
-        if not hunt.lootMisses[pending.name] and safeLootFallback(pending.name) then
-            hunt.lootMisses[pending.name] = 1
+        local misses = hunt.lootMisses[pending.name] or {}
+        misses[word] = true
+        hunt.lootMisses[pending.name] = misses
+        if chooseLootWord(pending.name, pending.keyword) then
             queuePickup(pending.keyword, true, pending.name)
         else
-            hunt.lootMisses[pending.name] = 2
+            misses.exhausted = true
             -- A different object may still be eligible under the same selector.
             for _, item in ipairs(hunt.groundGear) do
-                if item ~= pending.name and hunt.lootMisses[item] ~= 2
+                local tried = hunt.lootMisses[item]
+                if item ~= pending.name and not (tried and tried.exhausted)
                     and lootKeyword(item, hunt.collectDrops or hunt.strippedItems[item]) == pending.keyword then
-                    hunt.pickupTried[pending.keyword] = nil
-                    queuePickup(pending.keyword, false, item)
+                    queuePickup(pending.keyword, true, item)
                     break
                 end
             end
+        end
+    end
+end
+
+local function valueForLoot(name)
+    return lootValues[name] or lootValues[name:gsub("^light ", "")] or lootValues[name:gsub("^heavy ", "")]
+end
+
+local function protectedDrop(name, row)
+    if not row or row.kind == 2 or row.kind == 3 or row.kind == 13 or row.kind == 15
+        or row.kind == 16 or row.kind == 19 or row.kind == 30 or row.kind == 39 or row.kind == 40
+        or isFoodOrDrink(name) then return true end
+    if containerInfo(name) or name:match("%f[%a]backpacks?%f[%A]")
+        or name:match("%f[%a]packs?%f[%A]$") or name:match("%f[%a]quivers?%f[%A]")
+        or name:match("%f[%a]runes?%f[%A]") then return true end
+    return name == hunt.gear.lastArmor or name == hunt.gear.lastShield
+        or name:match("%f[%a]mace%f[%A]") or name:match("%f[%a]spear%f[%A]")
+end
+
+local function observeLootSwap(line, now)
+    local swap = hunt.lootSwap
+    if not swap or not swap.deadline then return end
+    local lower = line:lower()
+    if lower == "** command queue cleared." or lower:match("^%* type%-ahead queue full%.") then
+        hunt.lootSwap, hunt.swapTarget = nil, nil
+        hunt.pickupRequest = { draining = lower ~= "** command queue cleared.",
+            deadline = now + settings.lootReplyTimeout }
+        if not hunt.pickupRequest.draining then
+            hunt.pickupRequest = nil
+            hunt.needsLook = true
+            hunt.lootReadyAt = now + settings.lootQueueDelay
+        end
+        return
+    end
+    if swap.stage == "scan" then
+        local section = lower:match("^items (equipped):$") or lower:match("^items (carried):$")
+        if section then
+            swap.section = section
+            if section == "equipped" then swap.sawEquipped = true end
+            return
+        end
+        if not swap.section then return end
+        if lower:match("^your inventory totals ") then
+            if not swap.sawEquipped or swap.section ~= "carried" then
+                hunt.lootSwap = nil
+                return
+            end
+            swap.stage, swap.deadline = "choose", nil
+            hunt.lootReadyAt = now + settings.lootReplyDelay
+            return
+        end
+        local item = lower:match("^(.-)%s+%[[%d.]+%s+lbs?%]")
+        if item then
+            local name = groundLootName(item)
+            swap.items[#swap.items + 1] = { name = name, carried = swap.section == "carried" }
+        end
+    elseif swap.stage == "drop" then
+        local dropped = lower:match("^you drop (.+)%.$")
+        if dropped == "your bandages and have to start again" then return end
+        if dropped then
+            local name = groundLootName(dropped:gsub("^your%s+", ""))
+            hunt.autoDroppedLoot[name] = true
+            hunt.lootSwap, hunt.swapTarget, hunt.swapTried = nil, nil, nil
+            if name ~= swap.selected.name then
+                hunt.stop("Drop reply differed from the inventory report. Check your inventory before restarting.")
+                return
+            end
+            hunt.gearInventoryFull = false
+            hunt.pickupTried = {}
+            hunt.collectDrops, hunt.needsLook = true, true
+            hunt.lootReadyAt = now + settings.lootReplyDelay
+        elseif lower == "i don't see what you are referring to." or lower:match("^i see no ")
+            or lower:match("^you cannot drop") or lower:match("^you can't drop") then
+            hunt.lootSwap, hunt.swapTarget = nil, nil
+            hunt.lootReadyAt = now + settings.lootReplyDelay
         end
     end
 end
@@ -2047,7 +2200,10 @@ end
 
 local function onOutput(line)
     line = line:match("^[%s%c]*(.-)[%s%c]*$")
-    hunt.gear:observe(line, getEpoch())
+    local now = getEpoch()
+    hunt.gear:observe(line, now)
+    observeLootSwap(line, now)
+    if not hunt.running then return end
     observeReadiedWeapon(line)
     observeGroupPosture(line)
     observeGroupDamage(line)
@@ -2059,6 +2215,9 @@ local function onOutput(line)
     end
     if delay then
         hunt.textReadyAt = getEpoch() + delay + 0.25
+        if hunt.lootSwap and hunt.lootSwap.deadline then
+            hunt.lootSwap.deadline = math.max(hunt.lootSwap.deadline, hunt.textReadyAt + settings.lootReplyTimeout)
+        end
         if hunt.pickupRequest then
             hunt.pickupRequest.deadline = math.max(hunt.pickupRequest.deadline, hunt.textReadyAt + settings.lootReplyTimeout)
         end
@@ -2100,8 +2259,11 @@ local function onOutput(line)
             if dropped or line:match("^You place .+ within .+%.$") or line:match("^You give .+ to .+%.$")
                 or line:lower():match("%f[%a]the merchant hands you .+ for .+%.$") then
                 hunt.gearInventoryFull = false
+                hunt.lootSwap, hunt.swapTarget, hunt.swapTried = nil, nil, nil
                 hunt.pickupTried = {}
-                if dropped then hunt.lootMisses[groundLootName(dropped:gsub("^your%s+", ""))] = 2 end
+                if dropped then
+                    hunt.lootMisses[groundLootName(dropped:gsub("^your%s+", ""))] = { exhausted = true }
+                end
                 if hunt.itemsEnabled then
                     hunt.collectDrops, hunt.needsLook = true, true
                     message("Inventory space freed. Item pickup resumed.")
@@ -2432,30 +2594,107 @@ local function lootOrkContainer(now, beforeLook)
     return true
 end
 
-local function lootNext(now)
-    if not hunt.lootEnabled then return false end
-    if lootOrkContainer(now) then return true end
-    if hunt.corpse then stripCorpse(); return true end
-    local function pick(keyword)
-        local queued = hunt.loot[keyword]
-        if not queued then return false end
-        hunt.loot[keyword] = nil
-        if keyword ~= "coin" and hunt.gearInventoryFull then return false end
-        local name = type(queued) == "string" and queued or nil
-        local word = keyword
-        if name and hunt.lootMisses[name] then
-            if hunt.lootMisses[name] == 2 then return false end
-            word = safeLootFallback(name)
-            if not word then
-                hunt.lootMisses[name] = 2
-                return false
+local function bestRoomLoot()
+    local best
+    for _, name in ipairs(hunt.groundGear) do
+        local value = valueForLoot(name)
+        local misses = hunt.lootMisses[name]
+        if value and value.cost > 0 and not hunt.autoDroppedLoot[name] and not (misses and misses.exhausted) then
+            local keyword = lootKeyword(name, true)
+            local trackedContainer
+            if containerKeywords[keyword] then
+                for _, drop in ipairs(hunt.orkContainers) do
+                    if drop.name == name then trackedContainer = true; break end
+                end
+            end
+            if keyword and not trackedContainer and keyword ~= "coin" and not hunt.ignoredContainerKeywords[keyword]
+                and not hunt.pickupTried[keyword] and (not best or value.cost > best.cost) then
+                local word = chooseLootWord(name, keyword)
+                if word then best = { name = name, keyword = keyword, word = word, cost = value.cost } end
             end
         end
+    end
+    return best
+end
+
+local function tryLootSwap(now, target)
+    local swap = hunt.lootSwap
+    if not swap then
+        if hunt.swapTried then return false end
+        hunt.swapTried = true
+        hunt.lootSwap = { stage = "scan", room = hunt.room, items = {},
+            target = target.name, deadline = now + settings.lootReplyTimeout }
+        sendLootCommand("inventory", "loot inventory")
+        return true
+    end
+    if swap.stage ~= "choose" or swap.room ~= hunt.room or swap.target ~= target.name
+        or not numberedGroundSelector(target.word, target.name) then
+        hunt.lootSwap, hunt.swapTarget = nil, nil
+        return false
+    end
+
+    local cheapest
+    for _, candidate in ipairs(swap.items) do
+        local name = candidate.name
+        local value = lootValues[name]
+        if candidate.carried and not protectedDrop(name, value) and value.cost < target.cost
+            and (not cheapest or value.cost < cheapest.cost) then
+            local bestWord
+            for word in name:gmatch("[a-z][a-z0-9'-]*") do
+                if #word >= 2 and not excludedLootWords[word] and (not bestWord or #word > #bestWord) then
+                    local unique = true
+                    for _, other in ipairs(swap.items) do
+                        if other ~= candidate and (other.name == name or maySelectLoot(other.name, word)) then
+                            unique = false
+                            break
+                        end
+                    end
+                    if unique then bestWord = word end
+                end
+            end
+            if bestWord then cheapest = { name = name, word = bestWord, cost = value.cost } end
+        end
+    end
+    if not cheapest then
+        hunt.lootSwap = nil
+        message("Inventory full. No cheaper eligible item to drop.")
+        return false
+    end
+    swap.stage, swap.selected, swap.deadline = "drop", cheapest, now + settings.lootReplyTimeout
+    message("Dropping " .. cheapest.name .. " (" .. cheapest.cost .. ") for " .. target.name .. " (" .. target.cost .. ").")
+    sendLootCommand("drop " .. cheapest.word, "loot drop")
+    return true
+end
+
+local function lootNext(now)
+    if not hunt.lootEnabled then return false end
+    if hunt.containerWork and lootOrkContainer(now) then return true end
+    if hunt.corpse then stripCorpse(); return true end
+
+    local function pick(keyword, item, word)
+        local queued = item or hunt.loot[keyword]
+        if not queued then return false end
+        removeQueuedPickup(keyword)
+        if keyword ~= "coin" and hunt.gearInventoryFull then return false end
+        local name = type(queued) == "string" and queued or nil
+        word = word or (name and chooseLootWord(name, keyword)) or (not name and keyword)
+        if not word then return false end
         local selector = name and numberedGroundSelector(word, name) or (not name and word)
         if not selector then return false end
         hunt.pickupTried[keyword] = true
         sendGroundPickup(selector, keyword, name)
         return true
+    end
+
+    if pick("coin") then return true end
+    if hunt.itemsEnabled then
+        local best = bestRoomLoot()
+        if hunt.gearInventoryFull then
+            if best and tryLootSwap(now, best) then return true end
+        else
+            if best and pick(best.keyword, best.name, best.word) then return true end
+            if lootOrkContainer(now) then return true end
+        end
     end
     for _, keyword in ipairs(pickupOrder) do
         if pick(keyword) then return true end
@@ -2996,13 +3235,15 @@ local function tick()
     local now = getEpoch()
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
     local pendingLoot = hunt.pickupRequest
-    local lootDeadline = pendingLoot and pendingLoot.deadline or (hunt.containerWork and hunt.containerWork.waiting)
+    local lootDeadline = (pendingLoot and pendingLoot.deadline) or (hunt.lootSwap and hunt.lootSwap.deadline)
+        or (hunt.containerWork and hunt.containerWork.waiting)
     if lootDeadline then
         if now >= lootDeadline then
             hunt.stop("No reply to the loot command. TheHunt stopped to avoid adding to the server queue.")
         end
         return
     end
+    if hunt.lootSwap and hunt.lootSwap.stage == "choose" and hunt.readingRoom then return end
     if hunt.lastAction == "escape" and hunt.pendingDirection then rejectCrowdExit() end
     local queueReply = hunt.recoveryQueueReply
     if queueReply then
@@ -3302,6 +3543,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.pendingRecovery, hunt.recoveryHealth = nil, nil
     hunt.recoveryQueueReply, hunt.recoveryResetUsed = nil, false
     hunt.gearInventoryFull = previous and previous.gearInventoryFull or false
+    hunt.swapTarget, hunt.swapTried = nil, nil
     hunt.fatigueWeaponAttempt, hunt.lyingDown = 0, false
     hunt.target, hunt.rangeCommand, hunt.lastRoundtime, hunt.mobList = nil, nil, nil, nil
     resetRoomActions()
@@ -3327,6 +3569,8 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         if previous.room == hunt.room then
             hunt.sharedRoom = previous.sharedRoom
             hunt.pickupRequest, hunt.containerWork = previous.pickupRequest, previous.containerWork
+            hunt.lootSwap, hunt.swapTried, hunt.swapTarget = previous.lootSwap, previous.swapTried, previous.swapTarget
+            hunt.autoDroppedLoot = previous.autoDroppedLoot or {}
         end
         hunt.party = previous.party
         hunt.righteousGlobe = previous.righteousGlobe
@@ -3354,7 +3598,8 @@ function hunt.recoveryState()
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
         weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering,
         pickupRequest = hunt.pickupRequest, containerWork = hunt.containerWork,
-        gearInventoryFull = hunt.gearInventoryFull,
+        gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap,
+        swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
         clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
     }
 end
@@ -3698,6 +3943,15 @@ local ok, err = pcall(function()
     end)
     addEvent("sysDataSendRequest", function(_, command)
         command = normalized(command)
+        local verb = command:match("^%a+")
+        if hunt.lootSwap and hunt.lootSwap.stage ~= "drop" and not hunt.sendingLoot
+            and (verb == "get" or verb == "take" or verb == "drop" or verb == "give" or verb == "put"
+                or verb == "wear" or verb == "ready" or verb == "remove" or verb == "unready" or verb == "shop") then
+            hunt.lootSwap, hunt.swapTarget = nil, nil
+        end
+        if hunt.pickupRequest and not hunt.sendingLoot and (command:match("^get%s") or command:match("^take%s")) then
+            hunt.pickupRequest.interleaved = true
+        end
         if (command:match("^invoke%s") or command:match("^cast%s")) and not hunt.sendingTrackedCast then
             invalidateRunes()
             hunt.pendingRuneCast = nil

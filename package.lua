@@ -36,12 +36,13 @@ function package.ensureDirectory()
     return lfs.attributes(package.directory, "mode") == "directory"
 end
 
-local function readJSON(filename)
+local function readJSON(filename, maximumBytes)
     local file = io.open(package.directory .. "/" .. filename, "rb")
     if not file then return {} end
-    local bytes = file:read(65537)
+    local limit = maximumBytes or 65536
+    local bytes = file:read(limit + 1)
     file:close()
-    if not bytes or #bytes > 65536 then return {} end
+    if not bytes or #bytes > limit then return {} end
     local ok, decoded = pcall(yajl.to_value, bytes)
     return ok and type(decoded) == "table" and decoded or {}
 end
@@ -54,6 +55,18 @@ local function writeJSON(filename, value)
     local written = file:write(yajl.to_string(value))
     local closed = file:close()
     return written and closed and os.rename(path .. ".tmp", path)
+end
+
+if data.DragonGateLootValues then
+    local path = root .. "/LocalCatalogs/DragonGateLootValues.lua"
+    if lfs.attributes(path, "mode") == "file" then
+        local ok, values = pcall(dofile, path)
+        if ok and type(values) == "table" then
+            data.DragonGateLootValues = values
+        else
+            package.say("Could not read the local item values. Using the bundled values.")
+        end
+    end
 end
 
 local settings = readJSON("settings.json")
@@ -113,7 +126,11 @@ local function claim()
     return true
 end
 
-engine = makeEngine({ name = name, data = data, claim = claim, loadSettings = loadSettings })
+if data.DragonGateLootWords and not DGSharedLootWords then
+    DGSharedLootWords = data.DragonGateLootWords()
+end
+engine = makeEngine({ name = name, data = data, claim = claim, loadSettings = loadSettings,
+    sharedLootWords = DGSharedLootWords })
 for field in pairs(savedFields) do defaults[field] = engine[field] end
 
 local function character()
