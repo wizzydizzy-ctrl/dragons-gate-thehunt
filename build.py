@@ -20,6 +20,7 @@ PACKAGES = {
         "Practice Turn Undead as a Cleric, with optional attacks, corpse stripping, and loot pickup."),
 }
 TABLES = ["DragonGateSpellCatalog", "DragonGateMonsterCatalog", "DragonGateObjectCatalog"]
+SHARED_SOURCES = ("DragonGateCombatProfiles.lua", "DragonGateGearReplacement.lua")
 
 
 def source_path(name):
@@ -83,7 +84,7 @@ def build(name, version, output, local_data=False):
     output.mkdir(parents=True, exist_ok=True)
     catalogs = HERE.parent if local_data else HERE / "data"
     data = [f"    {key} = {lua_data(catalogs / (key + '.lua'))}," for key in TABLES]
-    data.append("    DragonGateCombatProfiles = " + lua_data(source_path("DragonGateCombatProfiles.lua")) + ",")
+    data.extend(f"    {Path(filename).stem} = {lua_data(source_path(filename))}," for filename in SHARED_SOURCES)
     config = ", ".join(f"{key} = {json.dumps(value)}" for key, value in {
         "name": name, "version": version, "repository": repo,
     }.items())
@@ -127,7 +128,7 @@ def export(name, destination):
         shutil.copy2(HERE / path, destination / path)
     shutil.copytree(HERE / "data", destination / "data", dirs_exist_ok=True)
     (destination / "src").mkdir(exist_ok=True)
-    for path in (engine, "DragonGateCombatProfiles.lua"):
+    for path in (engine, *SHARED_SOURCES):
         shutil.copy2(source_path(path), destination / "src" / path)
     instructions = (HERE / "README.template.md").read_text(encoding="utf-8")
     requirements, behavior = (HERE / "docs" / (name + ".md")).read_text(encoding="utf-8").split("\n## What it does\n", 1)

@@ -6,6 +6,7 @@ Hunt supported Dragon's Gate monsters with class-based recovery, looting, group 
 
 - Mudlet 5 or newer with GMCP enabled. Log in and wait for Mudlet to receive your character and vitals.
 - Start where you can safely fight targets recognized by the package. Choose an attack style with `wset`, or use `wset auto` to follow weapon readiness.
+- For gear replacement, carry a matching shield or spare armor in your inventory or backpack, with enough space to retrieve it. Leather mail and a light soft leather breastplate also work as fallback body armor.
 - To cast, prepare the spells and carry the required runes. Spell choices depend on your character's Spellcasting skill, prepared spells, and available rune charges.
 
 ## Install or upgrade in Mudlet
@@ -34,6 +35,7 @@ thehunt rollback
 
 - Identifies supported monsters from room descriptions, targets them, and attacks with your selected style. Clerics can turn undead before attacking. Recovery depends on race, class, and available spells.
 - Strips corpses and collects supported loot when enabled. In group combat it finishes the fight before stripping and looting.
+- Replaces broken body armor, mail, or a shield when a suitable spare is available. It verifies the equipped item before resuming and gives urgent healing priority.
 - Can walk through normal exits, avoid immediately doubling back, and follow a fleeing target when appropriate. Walking starts off. `cemhunt start` limits the hunt to the Old Cemetery.
 - Respects other players in the room through its group and sharing settings. It can pause combat around other players and pass through when walking is enabled.
 - Retries an incomplete room view once. If it still cannot confirm the room, `thehunt status` identifies the wait. A new `look` or room entry can resume the hunt.

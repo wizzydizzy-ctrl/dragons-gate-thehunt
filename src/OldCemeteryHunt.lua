@@ -1,4 +1,4 @@
--- Keep the DragonGate catalogs and DragonGateCombatProfiles.lua beside this file.
+-- Keep the DragonGate shared Lua files and catalogs beside this file.
 -- thehunt start       Hunt mapped mobs in any area. Random walking is off by default.
 -- thehunt status      Show the current target or recovery state.
 -- thehunt stop        Stop the hunt.
@@ -64,6 +64,7 @@ local catalog = loadData("DragonGateSpellCatalog")
 local monsterKeywords = loadData("DragonGateMonsterCatalog")
 local objectKeywords = loadData("DragonGateObjectCatalog")
 local combatProfiles = loadData("DragonGateCombatProfiles")
+local gearReplacement = loadData("DragonGateGearReplacement")
 
 -- Preserve the callable hunt until the replacement has registered its handlers.
 local previousHunt = not packaged and OldCemeteryHunt or nil
@@ -1726,6 +1727,7 @@ end
 
 local function onOutput(line)
     line = line:match("^[%s%c]*(.-)[%s%c]*$")
+    hunt.gear:observe(line, getEpoch())
     observeReadiedWeapon(line)
     observeGroupPosture(line)
     observeGroupDamage(line)
@@ -2714,6 +2716,14 @@ local function tick()
     local useLayHands = profile.layHands or (grindTurning and cleric)
     local recoverBeforeLook = grindTurning and hunt.inScope and useLayHands
         and (hunt.recovering or health < sitBelow)
+    local healingUrgently = useLayHands and (hunt.recovering or ((grindTurning or hunt.target) and health < sitBelow))
+
+    if hunt.diagnosis and now >= hunt.diagnosis.deadline then hunt.diagnosis = nil end
+    if hunt.inScope and not healingUrgently and not hunt.containerWork and not hunt.diagnosis
+        and not hunt.pendingCoinPickup and not hunt.pendingGearPickup then
+        hunt.gear:checkShield(data.shield_readied)
+        if hunt.gear:step(now) then return end
+    end
 
     if not hunt.target and hunt.retryTargetAt and now >= hunt.retryTargetAt then
         hunt.retryTargetAt, hunt.needsLook = nil, true
@@ -2958,7 +2968,13 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.runeBlockedUntil = {}
     hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lookAfter = readyAt or 0, 0, 0, 0
     updateRoundtime(data.roundtime)
+    hunt.gear = gearReplacement.new(objectKeywords, function(command, _, delay)
+        issue(command, delay, "gear replacement")
+    end, function()
+        if hunt.lastAction == "gear replacement" then releaseActionDelay() end
+    end, message)
     if previous then
+        hunt.gear:restore(previous.gear)
         hunt.walk, hunt.lastDirection = previous.walk, previous.lastDirection
         hunt.shareAll, hunt.namedHealer = previous.shareAll, previous.namedHealer
         if previous.room == hunt.room then hunt.sharedRoom = previous.sharedRoom end
@@ -2987,7 +3003,7 @@ function hunt.recoveryState()
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
         weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering,
-        recoveringFatigue = hunt.recoveringFatigue,
+        recoveringFatigue = hunt.recoveringFatigue, gear = hunt.gear:snapshot(),
     }
 end
 
@@ -3240,6 +3256,8 @@ function hunt.command(action, commandName)
         elseif not hunt.inScope or hunt.readingRoom or hunt.lookDeadline then status = "Waiting for a room view in the selected mode."
         elseif hunt.recovering or hunt.recoveringFatigue or hunt.treating or hunt.treatingWithGroup then status = "Recovering."
         else status = "Target: " .. (hunt.target or "none") .. "." end
+        local gearStatus = hunt.running and hunt.gear:status()
+        if gearStatus then status = status .. " " .. gearStatus .. "." end
         local lines = {
             status,
             turnStatus(),
