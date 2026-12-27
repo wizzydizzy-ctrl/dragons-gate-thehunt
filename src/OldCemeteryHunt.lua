@@ -128,8 +128,11 @@ local settings = {
     rankReplyDelay = 0.10,
     rangeReplyTimeout = 0.75,
     tacticalReplyTimeout = 0.75,
-    groupDiagnosisInterval = 8,
-    quietDiagnosisInterval = 20,
+    groupDiagnosisInterval = 18,
+    quietDiagnosisInterval = 40,
+    diagnosisFollowUpInterval = 8,
+    urgentDiagnosisInterval = 4,
+    heavyGroupDamage = 15,
     diagnosisReplyTimeout = 1.5,
     globeReplyGrace = 4,
     globeRetryDelay = 30,
@@ -537,12 +540,21 @@ end
 
 local function saveRuneCounts(name, counts)
     hunt.runeCharacter, hunt.runeCounts, hunt.runeReadAt = name, counts, getEpoch()
-    hunt.runeCheckUntil = nil
+    hunt.runeCheckUntil, hunt.runeRefreshNeeded = nil, nil
+    hunt.runeCheckedAt = hunt.runeReadAt
+    hunt.runeFromHud = nil
+end
+
+local function invalidateRunes()
+    hunt.runeReadAt, hunt.nextRuneCheck, hunt.runeCheckUntil = nil, 0, nil
+    hunt.runeInvalidatedAt = getEpoch()
 end
 
 local function discardRuneCounts()
     hunt.runeCharacter, hunt.runeCounts, hunt.runeReadAt, hunt.runeHudStamp = nil, nil, nil, nil
     hunt.runeReport, hunt.pendingRuneCast, hunt.runeBlockedUntil = nil, nil, {}
+    hunt.runeRefreshNeeded, hunt.runeCheckedAt, hunt.runeInvalidatedAt = nil, nil, nil
+    hunt.runeFromHud = nil
 end
 
 local function observeRunes(line)
@@ -559,30 +571,41 @@ local function observeRunes(line)
             or line == "You may use them with the following shapes..."
             or line == "See INFO RUNESPELLS for memorized corridors." or line == ">"
             or line:match("^%[%d+%].*hp.*>$") then
-            if report.rows then saveRuneCounts(name, report.counts) end
             hunt.runeReport = nil
+            if report.rows then
+                saveRuneCounts(name, report.counts)
+                return hunt.lastAction == "runes"
+            end
             return
         end
         if line == "None." then report.rows = true; return end
+        local parsed
         for rune, count in line:gmatch("([%a][%a %-]-)%s+%-%s+(%d+)%s+weaves?%s+remain") do
             report.counts[runeKey(rune)] = tonumber(count)
-            report.rows = true
+            report.rows, parsed = true, true
         end
-        return
+        if parsed then return end
     end
 
     local cast = hunt.pendingRuneCast
-    if not cast or cast.character ~= name then return end
+    if not cast or cast.character ~= name or getEpoch() > cast.replyUntil then return end
     if line:match("^Weaving those runes cost you %d+ FPs?%.$") then
         if hunt.runeCharacter == name and hunt.runeCounts then
             for _, rune in ipairs(spellRunes[cast.record]) do
                 local count = hunt.runeCounts[rune]
-                if count then hunt.runeCounts[rune] = math.max(0, count - 1) end
+                if count then
+                    local remaining = math.max(0, count - 1)
+                    hunt.runeCounts[rune] = remaining
+                    if hunt.grindTurning and cast.kind == "vigor" and count > 0 and remaining <= 2 then
+                        hunt.runeRefreshNeeded = true
+                    end
+                end
             end
         end
         hunt.pendingRuneCast = nil
     elseif line == "You don't have the required runes or charges left to invoke this combination!" then
-        hunt.runeReadAt, hunt.nextRuneCheck, hunt.pendingRuneCast = nil, 0, nil
+        invalidateRunes()
+        hunt.pendingRuneCast = nil
         hunt.runeBlockedUntil[cast.record] = getEpoch() + settings.runeRefreshInterval
         if cast.groupmate then
             hunt.groupSpellRetry[cast.kind][cast.groupmate] = nil
@@ -906,8 +929,11 @@ end
 
 local function invokeSpell(spell, targetName, kind, key, patient)
     hunt.pendingRuneCast = { record = spell.record, character = normalized(hunt.character), kind = kind,
-        groupmate = patient and patient.key, need = patient and patient[kind] }
+        groupmate = patient and patient.key, need = patient and patient[kind],
+        replyUntil = getEpoch() + settings.combatReplyTimeout }
+    hunt.sendingTrackedCast = true
     issue("invoke " .. spell.slot .. " at " .. targetName, spell.delay, kind, key)
+    hunt.sendingTrackedCast = nil
 end
 
 local function observeRighteousGlobe(line)
@@ -1011,6 +1037,8 @@ local function resetRoomActions()
     hunt.grindAction = nil
     hunt.diagnosedClearRoom, hunt.diagnosisAfterCombat = false, false
     hunt.diagnosis, hunt.diagnosedGroup = nil, {}
+    hunt.groupHit, hunt.groupDamage = nil, {}
+    hunt.groupNeedsFollowUp = nil
 end
 
 local function onRoomChange()
@@ -1614,6 +1642,40 @@ local fatigueConditions = {
     { "very tired", 2 }, { "fatigued", 2 },
 }
 
+local function observeGroupDamage(line)
+    if hunt.grindTurning or not hunt.groupEnabled or not hunt.canTurn then return end
+    local now = getEpoch()
+    local target = line:match("^The .- at (" .. characterWord .. ")!$")
+    if target then
+        local party, member = currentParty(), normalized(target)
+        hunt.groupHit = party and (party.leader == member or party.followers[member])
+            and { name = member, expires = now + 1.5 } or nil
+        return
+    end
+    local name, points = line:match("^(" .. characterWord .. ") takes (%d+) points? of .- damage[!.]$")
+    if not name then
+        name, points = line:match("^(" .. characterWord .. ")'s .- takes (%d+) points? of .- damage[!.]$")
+    end
+    if name then
+        local party, member = currentParty(), normalized(name)
+        if party and (party.leader == member or party.followers[member]) and tonumber(points) >= settings.heavyGroupDamage then
+            hunt.groupDamage[member] = true
+        end
+        return
+    end
+    local hit = hunt.groupHit
+    local quality = line:match("^The %a+ is an? (.-) blow to ")
+    if quality then
+        local heavy = quality == "strong" or quality == "exceptional" or quality == "critical"
+            or quality == "nearly perfect" or quality == "devastating" or quality == "powerful"
+        local blocked = line:find("completely", 1, true) or line:find("totally", 1, true)
+        if hit and now <= hit.expires and heavy and not blocked then hunt.groupDamage[hit.name] = true end
+        hunt.groupHit = nil
+    elseif line:match("^The %a+ misses%.$") or line:match("^The %a+ fumbles!$") then
+        hunt.groupHit = nil
+    end
+end
+
 local function observeDiagnosis(line, prompt)
     local report = hunt.diagnosis
     if not report or getEpoch() > report.deadline then return end
@@ -1648,6 +1710,7 @@ local function observeDiagnosis(line, prompt)
     patient.heal = condition and diagnosisSeverity(condition, healthConditions)
     patient.vigor = condition and diagnosisSeverity(condition, fatigueConditions)
     hunt.diagnosedGroup[patient.key] = patient
+    if patient.heal or patient.vigor then hunt.groupNeedsFollowUp = true end
     report.patient = nil
 end
 
@@ -1665,6 +1728,7 @@ local function onOutput(line)
     line = line:match("^[%s%c]*(.-)[%s%c]*$")
     observeReadiedWeapon(line)
     observeGroupPosture(line)
+    observeGroupDamage(line)
     local delay = tonumber(line:match("^%[([%d.]+) sec%. delay%]$"))
     if hunt.grindTurning then
         observeRecovery(line, delay)
@@ -2189,28 +2253,41 @@ local function requestCorridors(now)
 end
 
 local function runeSupply(name, state, now)
+    if hunt.grindTurning and hunt.pendingRuneCast and now > hunt.pendingRuneCast.replyUntil then
+        hunt.pendingRuneCast = nil
+        invalidateRunes()
+    end
     local stamp = state and state.runes_read_at
-    if type(stamp) == "number" and stamp ~= hunt.runeHudStamp then
+    if type(stamp) == "number" and stamp <= now and now - stamp < settings.runeRefreshInterval
+        and stamp > (hunt.runeInvalidatedAt or 0)
+        and stamp ~= hunt.runeHudStamp and state.character and normalized(state.character.name) == name
+        and state.runes and type(state.runes.items) == "table" then
         hunt.runeHudStamp = stamp
         local counts = {}
-        for _, item in ipairs((state.runes or {}).items or {}) do
-            if type(item.name) == "string" and type(item.remaining) == "number" then
+        for _, item in ipairs(state.runes.items) do
+            if type(item.name) == "string" and type(item.remaining) == "number" and item.remaining >= 0 then
                 counts[runeKey(item.name)] = item.remaining
             end
         end
         if not hunt.runeReadAt or stamp > math.floor(hunt.runeReadAt) then
             saveRuneCounts(name, counts)
             hunt.runeReadAt = stamp
+            hunt.runeCheckedAt = stamp
+            hunt.runeFromHud = true
         end
     end
     local counts = hunt.runeCharacter == name and hunt.runeCounts or nil
-    if counts and hunt.runeReadAt and now - hunt.runeReadAt < settings.runeRefreshInterval then return counts end
+    local fresh = counts and hunt.runeReadAt and now - hunt.runeReadAt < settings.runeRefreshInterval
+    if now < (hunt.runeCheckUntil or 0) then return nil, true end
+    local nearingMinimum = hunt.grindTurning and hunt.runeRefreshNeeded
+        and now >= (hunt.runeCheckedAt or 0) + 20
+    if fresh and not nearingMinimum then return counts end
     if now >= (hunt.nextRuneCheck or 0) then
-        hunt.nextRuneCheck, hunt.runeCheckUntil = now + settings.runeRefreshInterval, now + 3
+        hunt.nextRuneCheck, hunt.runeCheckUntil = now + (nearingMinimum and 20 or settings.runeRefreshInterval), now + 3
         issue("info magick", 1, "runes")
-        return counts, true
+        return nil, true
     end
-    return counts, now < (hunt.runeCheckUntil or 0)
+    return fresh and counts or nil
 end
 
 local function requestSpellcastingLevel(now)
@@ -2305,24 +2382,41 @@ local function recoverySpell(name, preferred, kind, now)
     local minimumWeaves = hunt.grindTurning and kind == "vigor" and 1 or settings.reserveWeaves
     local eligible = spellEligibility(name, state, level, prepared)
     local effect = kind == "heal" and 19 or 21
-    local best
+    local best, preferredSpell, nearMinimum
     for _, item in ipairs(prepared) do
         local slot = validSlot(item.number)
         if slot then
             for _, record in ipairs(spellsByName[normalized(item.name)] or {}) do
-                if (record.event == effect or record.secondaryEvent == effect)
-                    and not record.harmful and eligible(record) and runesAvailable(record, counts, minimumWeaves) then
-                    local delay = math.max(record.delay or 0, 3) + 0.25
-                    if record.name == preferred then return { slot = slot, delay = delay, record = record } end
-                    local average = expectedDamage(record, level)
-                    if not best or average > best.average or (average == best.average and delay < best.delay) then
-                        best = { slot = slot, delay = delay, record = record, average = average }
+                if (record.event == effect or record.secondaryEvent == effect) and not record.harmful and eligible(record) then
+                    if hunt.grindTurning and kind == "vigor" and hunt.runeFromHud then
+                        for _, rune in ipairs(spellRunes[record]) do
+                            if (counts[rune] or 0) <= minimumWeaves + 1 then nearMinimum = true; break end
+                        end
+                    end
+                    if runesAvailable(record, counts, minimumWeaves) then
+                        local delay = math.max(record.delay or 0, 3) + 0.25
+                        if record.name == preferred then
+                            if not (hunt.grindTurning and kind == "vigor") then
+                                return { slot = slot, delay = delay, record = record }
+                            end
+                            preferredSpell = preferredSpell or { slot = slot, delay = delay, record = record }
+                        else
+                            local average = expectedDamage(record, level)
+                            if not best or average > best.average or (average == best.average and delay < best.delay) then
+                                best = { slot = slot, delay = delay, record = record, average = average }
+                            end
+                        end
                     end
                 end
             end
         end
     end
-    return best
+    if nearMinimum then
+        hunt.runeRefreshNeeded = true
+        local _, refreshing = runeSupply(name, state, now)
+        if refreshing then return nil, true end
+    end
+    return preferredSpell or best
 end
 
 local function nextGroupPatient(groupmates, kind, now)
@@ -2338,6 +2432,19 @@ local function nextGroupPatient(groupmates, kind, now)
 end
 
 local function careForGroup(groupmates, name, profile, canCast, now)
+    local roster = hunt.diagnosisRoster or {}
+    local hurt = false
+    for member in pairs(groupmates) do
+        if not roster[member] then hunt.diagnosisJoinPending[member] = true end
+        if hunt.groupDamage[member] then hurt = true end
+    end
+    for member in pairs(hunt.diagnosisJoinPending) do
+        if not groupmates[member] then hunt.diagnosisJoinPending[member] = nil end
+    end
+    hunt.diagnosisRoster = groupmates
+    for member in pairs(hunt.diagnosedGroup) do
+        if not groupmates[member] then hunt.diagnosedGroup[member] = nil end
+    end
     if hunt.diagnosis and now < hunt.diagnosis.deadline then return true end
     hunt.diagnosis = nil
 
@@ -2358,10 +2465,14 @@ local function careForGroup(groupmates, name, profile, canCast, now)
     end
 
     local firstClear = hunt.roomClear and hunt.diagnosisAfterCombat and not hunt.diagnosedClearRoom
-    local interval = hunt.roomClear and settings.quietDiagnosisInterval or settings.groupDiagnosisInterval
-    if firstClear or not hunt.lastDiagnosisAt or now - hunt.lastDiagnosisAt >= interval then
+    local sinceLast = hunt.lastDiagnosisAt and now - hunt.lastDiagnosisAt or math.huge
+    local interval = hunt.groupNeedsFollowUp and settings.diagnosisFollowUpInterval
+        or (hunt.roomClear and settings.quietDiagnosisInterval or settings.groupDiagnosisInterval)
+    local urgent = (next(hunt.diagnosisJoinPending) or hurt) and sinceLast >= settings.urgentDiagnosisInterval
+    if firstClear or urgent or sinceLast >= interval then
         if hunt.roomClear then hunt.diagnosedClearRoom, hunt.diagnosisAfterCombat = true, false end
         hunt.lastDiagnosisAt = now
+        hunt.groupDamage, hunt.diagnosisJoinPending, hunt.groupNeedsFollowUp = {}, {}, nil
         hunt.diagnosedGroup = {}
         hunt.diagnosis = { groupmates = groupmates, deadline = now + settings.diagnosisReplyTimeout,
             expires = now + settings.spellRetry }
@@ -2575,6 +2686,7 @@ local function tick()
     end
     local occupied, groupmates, groupHealerPresent = roomOccupied()
     local withGroup = groupmates and next(groupmates) ~= nil
+    if not withGroup and hunt.diagnosisRoster then hunt.diagnosisRoster, hunt.diagnosisJoinPending = nil, {} end
     if not hunt.grindTurning and hunt.inScope and not hunt.needsLook and not hunt.lookDeadline
         and withGroup and not hunt.canTurn and not groupHealerPresent and hunt.livingMobCount > 3 then
         backOutOfCrowd(now)
@@ -2837,6 +2949,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.target, hunt.rangeCommand, hunt.lastRoundtime, hunt.mobList = nil, nil, nil, nil
     resetRoomActions()
     hunt.lastDiagnosisAt = nil
+    hunt.diagnosisRoster, hunt.diagnosisJoinPending = nil, {}
     hunt.nextHeal, hunt.nextVigor = 0, 0
     hunt.groupSpellRetry = { heal = {}, vigor = {} }
     hunt.nextTacticalCheck, hunt.nextSkillCheck, hunt.nextCorridorCheck, hunt.nextReligionCheck = 0, 0, 0, 0
@@ -3212,6 +3325,10 @@ local ok, err = pcall(function()
     end)
     addEvent("sysDataSendRequest", function(_, command)
         command = normalized(command)
+        if (command:match("^invoke%s") or command:match("^cast%s")) and not hunt.sendingTrackedCast then
+            invalidateRunes()
+            hunt.pendingRuneCast = nil
+        end
         local direction = shortDirections[command] or command
         if hunt.running and opposites[direction] then
             hunt.pendingDirection = { direction = direction, room = hunt.room }

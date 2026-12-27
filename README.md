@@ -37,6 +37,7 @@ thehunt rollback
 - Can walk through normal exits, avoid immediately doubling back, and follow a fleeing target when appropriate. Walking starts off. `cemhunt start` limits the hunt to the Old Cemetery.
 - Respects other players in the room through its group and sharing settings. It can pause combat around other players and pass through when walking is enabled.
 - Retries an incomplete room view once. If it still cannot confirm the room, `thehunt status` identifies the wait. A new `look` or room entry can resume the hunt.
+- A grouped Heart Cleric checks sooner when a teammate joins or takes a heavy hit. Checks are spaced out when the group is stable, and a check still runs when the fight ends.
 
 Common switches include `thehunt turn`, `thehunt walking`, `thehunt nest`, `thehunt group`, `thehunt share`, `thehunt loot coins`, and `thehunt loot items`. Run a switch by itself to toggle it or add `on` or `off`. Use `thehunt targets undead|living|both` to set which targets to engage.
 
