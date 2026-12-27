@@ -126,7 +126,7 @@ local function claim()
     return true
 end
 
-if data.DragonGateLootWords and not DGSharedLootWords then
+if data.DragonGateLootWords and not (DGSharedLootWords and DGSharedLootWords.rejected) then
     DGSharedLootWords = data.DragonGateLootWords()
 end
 engine = makeEngine({ name = name, data = data, claim = claim, loadSettings = loadSettings,

@@ -1668,6 +1668,7 @@ local function chooseLootWord(name, keyword)
     if misses.exhausted then return end
     local function usable(word, unique)
         if not word or #word < 2 or misses[word] or excludedLootWords[word] then return false end
+        if sharedLootWords and sharedLootWords.rejected and sharedLootWords.rejected("pickup", name, word) then return false end
         for _, item in ipairs(hunt.groundGear) do
             if item ~= name and (unique or isFoodOrDrink(item)
                 or item:match("%f[%a]backpacks?%f[%A]") or hunt.discardedContainers[item])
@@ -1784,6 +1785,9 @@ local function observeGroundPickup(line, prompt)
     elseif pending.name and refused and not inventoryFull and not notFound then
         hunt.lootMisses[pending.name] = { exhausted = true }
     elseif notFound and pending.name then
+        if not pending.interleaved and sharedLootWords and sharedLootWords.reject then
+            sharedLootWords.reject("pickup", pending.name, word)
+        end
         local misses = hunt.lootMisses[pending.name] or {}
         misses[word] = true
         hunt.lootMisses[pending.name] = misses
