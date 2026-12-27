@@ -125,6 +125,9 @@ local settings = {
     combatReplyTimeout = 10,
     runeRefreshInterval = 60,
     actionReplyDelay = 0.20,
+    lootReplyDelay = 0.40,
+    lootQueueDelay = 1,
+    lootReplyTimeout = 12,
     targetRetryDelay = 3,
     rankReplyDelay = 0.10,
     rangeReplyTimeout = 0.75,
@@ -306,6 +309,135 @@ local groundLootKeywords = {
     ["tiny singing ivory bluebird statue"] = "bluebird",
     ["worn leather money belt"] = "money",
     ["yellow suede chamois gloves"] = "glove",
+}
+local consumableLoot = {
+    ["acorn"] = true,
+    ["ancient dusty cask of aged brandy"] = true,
+    ["bag of oliphant feed"] = true,
+    ["black black mold"] = true,
+    ["black mold"] = true,
+    ["blood-stained rotting severed hand"] = true,
+    ["bloody hound leg"] = true,
+    ["blue berry"] = true,
+    ["bottle of fragrant cognac"] = true,
+    ["bottle of saldean rum"] = true,
+    ["bright lavender coneflower"] = true,
+    ["bright orange pumpkin"] = true,
+    ["bright red apple"] = true,
+    ["bright red strawberry"] = true,
+    ["brown paper sack"] = true,
+    ["brown potato"] = true,
+    ["brown speckled berries"] = true,
+    ["bunch of orange carrots"] = true,
+    ["cheap tankard of foaming ale"] = true,
+    ["chocolate covered fire ants"] = true,
+    ["clay bottle of whiskey"] = true,
+    ["cold cherry tart"] = true,
+    ["cracked fluted crystal wine glass"] = true,
+    ["crushed white willow bark"] = true,
+    ["cured piece of zombie heart"] = true,
+    ["cute chocolate bunny"] = true,
+    ["delicious red apple"] = true,
+    ["dented tin cup"] = true,
+    ["dried piece of zombie heart"] = true,
+    ["dried smoked lizard jerkey"] = true,
+    ["elven waybread"] = true,
+    ["empty crystal decanter"] = true,
+    ["faded blue bucket"] = true,
+    ["faintly glowing cup of psycian tea"] = true,
+    ["flagon of odiern juice"] = true,
+    ["flaked green and black spices"] = true,
+    ["fragrant colorful blossom"] = true,
+    ["fresh baked apple pie"] = true,
+    ["fresh bloody goat leg"] = true,
+    ["fresh fish"] = true,
+    ["fresh fresh fish"] = true,
+    ["giant bright orange pumpkin"] = true,
+    ["giant bright red strawberry"] = true,
+    ["giant brown potato"] = true,
+    ["glistening yellowed fungus"] = true,
+    ["golden cask of fine wine"] = true,
+    ["goo"] = true,
+    ["gooey jar of thick red blood"] = true,
+    ["green head of lettuce"] = true,
+    ["hard rations"] = true,
+    ["herbs"] = true,
+    ["highly green gold sprig of reduxa"] = true,
+    ["honey glazed roasted almonds"] = true,
+    ["intricately carved beer stein"] = true,
+    ["jerkey"] = true,
+    ["jerky"] = true,
+    ["large barrel of water"] = true,
+    ["large blackberry glazed rainbow trout"] = true,
+    ["large bright orange pumpkin"] = true,
+    ["large bright red strawberry"] = true,
+    ["large brown potato"] = true,
+    ["large clay jug of dragon ale"] = true,
+    ["large green head of lettuce"] = true,
+    ["large red pewter tankard of hithual ale"] = true,
+    ["large tin cup"] = true,
+    ["large waterskin"] = true,
+    ["leaves"] = true,
+    ["leg"] = true,
+    ["meat"] = true,
+    ["mint leaf"] = true,
+    ["moldy leftovers"] = true,
+    ["moldy rotting fingernails"] = true,
+    ["moldy saldean cheese"] = true,
+    ["mug of coffee"] = true,
+    ["muldavia root"] = true,
+    ["old green biscuit"] = true,
+    ["orange carrot"] = true,
+    ["pale green coral wafer"] = true,
+    ["paper wrapped jar of moonshin"] = true,
+    ["paper wrapped moonshine jar"] = true,
+    ["piece of golden bread"] = true,
+    ["rat carcass"] = true,
+    ["raw landshark filet"] = true,
+    ["red and white candy cane"] = true,
+    ["red berry"] = true,
+    ["ripe orange mango"] = true,
+    ["roasted haunch of venison"] = true,
+    ["rotten nasty strawberry"] = true,
+    ["rotten orange pumpkin"] = true,
+    ["rotting brown potato"] = true,
+    ["rotting green head of lettuce"] = true,
+    ["rotting green skunk cabbage"] = true,
+    ["rotting severed arm"] = true,
+    ["rotting smelly carrot"] = true,
+    ["shimmering white fungus"] = true,
+    ["shiny red apple with a worm"] = true,
+    ["slice of plum pie"] = true,
+    ["slimy insect carcass"] = true,
+    ["slowly pulsating heart"] = true,
+    ["small canteen"] = true,
+    ["small cup of green tea"] = true,
+    ["small glass jigger of rotgut x"] = true,
+    ["small glass jigger of rotgut xx"] = true,
+    ["small glass jigger of rotgut xxx"] = true,
+    ["small rich liquid filled chocolate"] = true,
+    ["small silver shot glass"] = true,
+    ["small sticky web sac"] = true,
+    ["smelly green wheel of cheese"] = true,
+    ["smelly rotten piece of carrion"] = true,
+    ["soap on a rope"] = true,
+    ["stained-glass vial of elvish water"] = true,
+    ["stale bread"] = true,
+    ["steak"] = true,
+    ["steaming mug of mushroom brew"] = true,
+    ["sticky blackened fungus"] = true,
+    ["sugary white marshmallow snowflake"] = true,
+    ["swirled blue and white peppermint stick"] = true,
+    ["tasty square oatmeal ration bar"] = true,
+    ["usilus sprig"] = true,
+    ["vomit"] = true,
+    ["wad of tobacco"] = true,
+    ["warm creamy mug of hot chocolate"] = true,
+    ["wild saldaean mushrooms"] = true,
+    ["wild saldean mushrooms"] = true,
+    ["wing"] = true,
+    ["yellowed fungus"] = true,
+    ["yellowed yellowed fungus"] = true,
 }
 local fatigueWeapons = { "mace", "spear" }
 local priorityLoot = {}
@@ -1058,6 +1190,7 @@ local function resetRoomActions()
     hunt.deadTurnCommands = {}
     hunt.immobilizedTarget, hunt.pendingTurn = nil, nil
     hunt.pickupTried, hunt.stripTried = {}, {}
+    hunt.lootReadyAt = hunt.lootReadyAt or 0
     hunt.corpse, hunt.mobList, hunt.lastAction, hunt.lastKey = nil, nil, nil, nil
     hunt.combatRequest, hunt.retryTargetAt = nil, nil
     hunt.rangeCommand, hunt.rankRecovery = nil, nil
@@ -1445,6 +1578,21 @@ local function groundLootName(description)
     return (groundItemName(description):gsub("^open%s+", ""):gsub("^closed%s+", ""))
 end
 
+local function isFoodOrDrink(name)
+    name = name:gsub("^half%-eaten%s+", ""):gsub("^partially eaten%s+", "")
+        :gsub("^half%-full%s+", "")
+    if consumableLoot[name] then return true end
+    local noun = name:match("([%a'-]+)$")
+    if noun == "waterskin" or noun == "canteen" or noun == "potion" then return true end
+    local vessel = name:match("([%a'-]+)%s+of%s+")
+    if not vessel then return false end
+    return (vessel == "cup" or vessel == "mug" or vessel == "tankard" or vessel == "bottle"
+        or vessel == "barrel" or vessel == "flask" or vessel == "jug" or vessel == "cask"
+        or vessel == "glass" or vessel == "flagon") and (noun == "ale" or noun == "beer" or noun == "wine"
+        or noun == "water" or noun == "tea" or noun == "coffee" or noun == "juice"
+        or noun == "mead" or noun == "cider" or noun == "whiskey" or noun == "brandy" or noun == "rum")
+end
+
 local function groundLootKeyword(name)
     if name:match("%f[%a]coins?$") then return "coin" end
     if name:match("^quiver of ") then return "quiver" end
@@ -1452,6 +1600,7 @@ local function groundLootKeyword(name)
 end
 
 local function lootKeyword(name, anyDrop)
+    if name == "bar" or isFoodOrDrink(name) then return end
     local keyword = groundLootKeyword(name)
     if keyword and (priorityLoot[keyword] or anyDrop) then return keyword end
     for _, gear in ipairs(grindGearOrder) do
@@ -1482,6 +1631,53 @@ local function containerInfo(description)
     local keyword = objectKeywords[name] or name:match("%f[%a]([a-z][a-z0-9'-]*)$")
     local backpack = name:match("%f[%a]backpacks?%f[%A]") ~= nil or keyword == "backpack"
     if containerKeywords[keyword] or backpack then return name, keyword, state, backpack end
+end
+
+local function sendGroundPickup(selector, keyword, name)
+    hunt.pickupRequest = { selector = selector, keyword = keyword, name = name,
+        deadline = getEpoch() + settings.lootReplyTimeout }
+    issue("get " .. selector, 0, "pickup", keyword)
+end
+
+local function observeGroundPickup(line, prompt)
+    local pending = hunt.pickupRequest
+    local work = hunt.containerWork
+    if not pending and not (work and work.waiting) then return end
+    local lower = line:lower()
+    local cleared = lower == "** command queue cleared."
+    local overflow = lower:match("^%* type%-ahead queue full%.")
+    if overflow then
+        hunt.containerWork = nil
+        hunt.pickupRequest = { draining = true, deadline = getEpoch() + settings.lootReplyTimeout }
+        message("Server queue full. Waiting for the prompt before refreshing loot.")
+        return
+    end
+    if cleared or (pending and pending.draining and prompt) then
+        hunt.pickupRequest, hunt.containerWork, hunt.confirmedStripLoot = nil, nil, nil
+        hunt.needsLook = true
+        hunt.lootReadyAt = getEpoch() + settings.lootQueueDelay
+        return
+    end
+    if not pending or pending.draining then return end
+
+    local picked = lower:match("^you pick up (.+)[.!]$")
+    local name = picked and groundLootName(picked)
+    local confirmed = name and (name == pending.name or (not pending.name and
+        (groundLootKeyword(name) == pending.keyword or (" " .. name .. " "):find(" " .. pending.keyword .. " ", 1, true))))
+    local missing = lower:match('^i see no "(.+)" in the room!$')
+    local refused = missing == pending.selector or missing == pending.keyword
+        or lower == "i don't see what you are referring to."
+        or lower == "no room in your inventory for that object!"
+        or lower == "hmmmph!  that's too heavy to lift right now!"
+        or lower == "hmmm, it appears to be stuck in place!"
+        or lower == "you must stand up first!"
+    if not confirmed and not refused then return end
+    hunt.pickupRequest, hunt.confirmedStripLoot = nil, nil
+    hunt.lootReadyAt = getEpoch() + settings.lootReplyDelay
+    if confirmed then
+        hunt.pickupTried[pending.keyword] = nil
+        hunt.checkLoot = hunt.lootEnabled
+    end
 end
 
 local function observeContainerWork(line, prompt)
@@ -1570,7 +1766,7 @@ local function observeContainerWork(line, prompt)
     else
         work.stage = nextStage
     end
-    releaseActionDelay()
+    hunt.lootReadyAt = getEpoch() + settings.lootReplyDelay
 end
 
 local function removeGroundItem(description)
@@ -1601,6 +1797,8 @@ local function scanLoot(line)
     end
     local drop = not hunt.grindTurning and hunt.lastAction == "strip" and line:match("^you find its (.-)[.!]$")
     if drop then
+        local label = groundLootName(drop)
+        if isFoodOrDrink(label) then return end
         local name, keyword, state, backpack = containerInfo(drop)
         if backpack then return end
         if hunt.itemsEnabled and name and state ~= "broken"
@@ -1609,10 +1807,9 @@ local function scanLoot(line)
             hunt.orkContainers[#hunt.orkContainers + 1] = { name = name, keyword = keyword }
             return
         end
-        local label = groundLootName(drop)
         local selector = keyword or lootKeyword(label, true)
         if selector and state ~= "broken" then
-            local item = not name and selector ~= "coin" and label or nil
+            local item = selector ~= "coin" and label or nil
             if hunt.itemsEnabled and item then hunt.strippedItems[item] = true end
             queuePickup(selector, true, item)
             if selector == "coin" and hunt.loot.coin then hunt.confirmedStripLoot = true end
@@ -1668,11 +1865,11 @@ local function scanLoot(line)
                 end
                 if hunt.readingRoom and container then
                     hunt.groundContainers[#hunt.groundContainers + 1] = {
-                        name = name, keyword = container, ignored = backpack or state == "broken",
+                        name = name, keyword = container, ignored = backpack or state == "broken" or isFoodOrDrink(label),
                     }
                 end
                 if keyword and not backpack and not trackedContainer and not hunt.ignoredContainerKeywords[keyword] then
-                    queuePickup(keyword, false, not container and keyword ~= "coin" and label or nil)
+                    queuePickup(keyword, false, keyword ~= "coin" and label or nil)
                 end
             end
         end
@@ -1816,6 +2013,12 @@ local function onOutput(line)
     end
     if delay then
         hunt.textReadyAt = getEpoch() + delay + 0.25
+        if hunt.pickupRequest then
+            hunt.pickupRequest.deadline = math.max(hunt.pickupRequest.deadline, hunt.textReadyAt + settings.lootReplyTimeout)
+        end
+        if hunt.containerWork and hunt.containerWork.waiting then
+            hunt.containerWork.waiting = math.max(hunt.containerWork.waiting, hunt.textReadyAt + settings.lootReplyTimeout)
+        end
         if serverTimedActions[hunt.lastAction] then releaseActionDelay() end
         return
     end
@@ -1844,6 +2047,7 @@ local function onOutput(line)
 
     local exits = line:match("^Obvious paths:%s*(.*)$") or line:match("^Obvious exits:%s*(.*)$")
     local prompt = line == ">" or line:match("^%[%d+%] %d+/%d+ hp, %d+/%d+ ftg >$")
+    if not hunt.grindTurning then observeGroundPickup(line, prompt) end
     if hunt.containerWork then observeContainerWork(line, prompt) end
     observeDiagnosis(line, prompt)
     if exits or prompt then
@@ -2028,23 +2232,12 @@ local function onOutput(line)
             refreshTarget()
             releaseActionDelay()
         end
-    elseif hunt.lastAction == "pickup" and (line:match('^I see no ".+" in the room!$')
-        or line == "Hmmmph!  That's too heavy to lift right now!") then
-        hunt.confirmedStripLoot = nil
-        releaseActionDelay()
     elseif line:match("^You pick up ") then
         local picked = line:match("^You pick up (.+)%.$")
         if picked then
             local noun = picked:match(" (%a+)$")
             if noun == "mace" or noun == "spear" then hunt.fatigueWeaponAttempt = 0 end
             if not hunt.grindTurning then removeGroundItem(picked) end
-        end
-        if hunt.lastAction == "pickup" then
-            -- Drain the known loot before checking for another stack of the same type.
-            hunt.pickupTried[hunt.lastKey] = nil
-            hunt.checkLoot = hunt.lootEnabled
-            hunt.confirmedStripLoot = nil
-            releaseActionDelay()
         end
     elseif line:match("^The .+ turns to dust%.$") then
         if hunt.grindTurning then
@@ -2089,6 +2282,7 @@ end
 
 function hunt.stop(reason)
     if not hunt.running then return end
+    hunt.pickupRequest = nil
     hunt.running = false
     hunt.grindTurning = false
     hunt.sharedRoom, hunt.shareAll = nil, false
@@ -2128,14 +2322,6 @@ end
 local function lootOrkContainer(now, beforeLook)
     if not hunt.itemsEnabled then return false end
     local work = hunt.containerWork
-    if work and work.waiting then
-        if now < work.waiting then return true end
-        hunt.containerWork, work = nil, nil
-        if #hunt.orkContainers > 0 and not beforeLook then
-            lookRoom(now)
-            return true
-        end
-    end
     if not work and beforeLook and hunt.freshOrkDrops and not hunt.freshOrkDrops.checked then
         local fresh = hunt.freshOrkDrops
         local drop = hunt.orkContainers[1]
@@ -2178,8 +2364,8 @@ local function lootOrkContainer(now, beforeLook)
         command = (work.drop and "drop " or "throw ") .. work.selector
         hunt.discardedContainers[work.name] = true
     else command = stage .. " " .. work.selector end
-    work.waiting = now + (stage == "inventory" and 5 or 4)
-    issue(command, 1.25, "container loot", work.keyword)
+    work.waiting = now + settings.lootReplyTimeout
+    issue(command, 0, "container loot", work.keyword)
     return true
 end
 
@@ -2194,7 +2380,7 @@ local function lootNext(now)
         local selector = queued == true and keyword or numberedGroundSelector(keyword, queued)
         if not selector then return false end
         hunt.pickupTried[keyword] = true
-        issue("get " .. selector, 1.25, "pickup", keyword)
+        sendGroundPickup(selector, keyword, type(queued) == "string" and queued or nil)
         return true
     end
     for _, keyword in ipairs(pickupOrder) do
@@ -2734,7 +2920,15 @@ local function tick()
     onRoomChange()
     if nestRestricted() and not nestExits[hunt.room] then return end
     local now = getEpoch()
-    if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt) then return end
+    if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
+    local pendingLoot = hunt.pickupRequest
+    local lootDeadline = pendingLoot and pendingLoot.deadline or (hunt.containerWork and hunt.containerWork.waiting)
+    if lootDeadline then
+        if now >= lootDeadline then
+            hunt.stop("No reply to the loot command. TheHunt stopped to avoid adding to the server queue.")
+        end
+        return
+    end
     if hunt.lastAction == "escape" and hunt.pendingDirection then rejectCrowdExit() end
     local queueReply = hunt.recoveryQueueReply
     if queueReply then
@@ -2819,7 +3013,7 @@ local function tick()
     end
     if canLoot and hunt.inScope and hunt.confirmedStripLoot and hunt.loot.coin then
         hunt.confirmedStripLoot, hunt.loot.coin, hunt.pickupTried.coin = nil, nil, true
-        issue("get coin", 1.25, "pickup", "coin")
+        sendGroundPickup("coin", "coin")
         return
     end
     if hunt.needsLook and not recoverBeforeLook then
@@ -3056,7 +3250,10 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         hunt.gear:restore(previous.gear)
         hunt.walk, hunt.lastDirection = previous.walk, previous.lastDirection
         hunt.shareAll, hunt.namedHealer = previous.shareAll, previous.namedHealer
-        if previous.room == hunt.room then hunt.sharedRoom = previous.sharedRoom end
+        if previous.room == hunt.room then
+            hunt.sharedRoom = previous.sharedRoom
+            hunt.pickupRequest, hunt.containerWork = previous.pickupRequest, previous.containerWork
+        end
         hunt.party = previous.party
         hunt.righteousGlobe = previous.righteousGlobe
         hunt.fatigueFallback, hunt.weaponKeyword = previous.fatigueFallback, previous.weaponKeyword
@@ -3077,11 +3274,12 @@ function hunt.recoveryState()
     if not hunt.running then return end
     return {
         room = hunt.room, allMobs = hunt.allMobs, grindTurning = hunt.grindTurning,
-        readyAt = math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt),
+        readyAt = math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt),
         walk = hunt.walk, lastDirection = hunt.lastDirection, shareAll = hunt.shareAll,
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
         weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering,
+        pickupRequest = hunt.pickupRequest, containerWork = hunt.containerWork,
         clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
     }
 end
@@ -3135,7 +3333,8 @@ local function updateHuntLoot()
         for keyword in pairs(hunt.loot) do
             if keyword ~= "coin" then hunt.loot[keyword] = nil end
         end
-        hunt.lootOrder, hunt.orkContainers, hunt.containerWork, hunt.freshOrkDrops = {}, {}, nil, nil
+        hunt.lootOrder, hunt.orkContainers, hunt.freshOrkDrops = {}, {}, nil
+        if hunt.containerWork and not hunt.containerWork.waiting then hunt.containerWork = nil end
         hunt.strippedItems = {}
     end
     if not hunt.lootEnabled then
