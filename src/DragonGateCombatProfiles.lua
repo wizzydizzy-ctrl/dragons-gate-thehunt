@@ -19,7 +19,7 @@ local combinations = {
 local clericPaths = {
     ["cleric/heart"] = { heal = "healer's touch", vigor = "vigor touch", layHands = true,
         groupHealer = true, shieldLayHands = true },
-    ["cleric/hand"] = { melee = "ma", vigor = "spirit vigor", layHands = true },
+    ["cleric/hand"] = { melee = "ma", vigor = "spirit vigor", firstAid = true, treatAfterFight = true },
     ["cleric/sword"] = { heal = "healer's touch", vigor = "vigor touch", layHands = true },
 }
 
