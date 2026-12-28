@@ -48,7 +48,10 @@ local function armorChoices(items, wanted, keyword)
     return choices
 end
 
-local spareBodyArmor = { "leather mail", "light soft leather breastplate" }
+local spareGear = {
+    ["(body armor)"] = { "leather mail", "light soft leather breastplate", "light bearskin pelt" },
+    ["(shield arm)"] = { "light leather buckler" },
+}
 
 local function gearKeyword(item, objectKeywords)
     return objectKeywords[item] or item:match("([a-z][a-z%-]*)$")
@@ -56,22 +59,18 @@ end
 
 local function acceptsReplacement(work, item)
     if intactArmor(item, work.wanted) then return true end
-    if work.slot == "(body armor)" then
-        for _, spare in ipairs(spareBodyArmor) do
-            if intactArmor(item, spare) then return true end
-        end
+    for _, spare in ipairs(spareGear[work.slot] or {}) do
+        if intactArmor(item, spare) then return true end
     end
     return false
 end
 
 local function replacementChoices(items, work, objectKeywords)
     local choices = armorChoices(items, work.wanted, work.keyword)
-    if work.slot == "(body armor)" then
-        for _, spare in ipairs(spareBodyArmor) do
-            if spare ~= work.wanted then
-                for _, selector in ipairs(armorChoices(items, spare, gearKeyword(spare, objectKeywords))) do
-                    choices[#choices + 1] = selector
-                end
+    for _, spare in ipairs(spareGear[work.slot] or {}) do
+        if spare ~= work.wanted then
+            for _, selector in ipairs(armorChoices(items, spare, gearKeyword(spare, objectKeywords))) do
+                choices[#choices + 1] = selector
             end
         end
     end
@@ -84,7 +83,7 @@ local function isShield(item)
 end
 
 local armorSlots = {
-    armor = "(body armor)", mail = "(body armor)", breastplate = "(body armor)",
+    armor = "(body armor)", mail = "(body armor)", breastplate = "(body armor)", pelt = "(body armor)",
     cuirass = "(body armor)", hauberk = "(body armor)", brigandine = "(body armor)",
     helm = "(on head)", helmet = "(on head)", barbuta = "(on head)", coif = "(on head)",
 }

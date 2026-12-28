@@ -6,7 +6,7 @@ Hunt supported Dragon's Gate monsters with class-based recovery, looting, group 
 
 - Mudlet 5 or newer with GMCP enabled. Log in and wait for Mudlet to receive your character and vitals.
 - Start where you can safely fight targets recognized by the package. Choose an attack style with `wset`, or use `wset auto` to follow weapon readiness.
-- For gear replacement, carry a matching shield or spare armor in your inventory or backpack, with enough space to retrieve it. Leather mail and a light soft leather breastplate also work as fallback body armor.
+- For gear replacement, carry an intact spare in inventory or in an accessible backpack. The script checks for a matching piece first in each location. Fallbacks include leather mail, a light soft leather breastplate, or a light bearskin pelt for body armor, and a light leather buckler for shields. Leave enough space to retrieve the spare.
 - To cast, prepare the spells and carry the required runes. Spell choices depend on your character's Spellcasting skill, prepared spells, and available rune charges.
 
 ## Install or upgrade in Mudlet
