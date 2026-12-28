@@ -3,7 +3,7 @@ local Gear = {}
 Gear.__index = Gear
 
 function Gear.new(objectKeywords, issue, release, message, onFinish)
-    return setmetatable({ objectKeywords = objectKeywords, issue = issue, release = release, pendingGear = {},
+    return setmetatable({ objectKeywords = objectKeywords, issue = issue, release = release, pendingGear = {}, wornSlots = {},
         message = message, onFinish = onFinish }, Gear)
 end
 
@@ -21,8 +21,12 @@ local function armorType(item)
     return item:gsub("^broken ", ""):gsub("^ruined ", ""):gsub("^damaged ", ""):gsub("^worn ", "")
 end
 
+local function isBroken(item)
+    return item:match("^broken ") or item:match("^ruined ")
+end
+
 local function intactArmor(item, wanted)
-    return not item:match("^broken ") and not item:match("^ruined ") and armorType(item) == wanted
+    return not isBroken(item) and armorType(item) == wanted
 end
 
 local function numbered(keyword, index)
@@ -79,8 +83,39 @@ local function isShield(item)
         or item:match("%f[%a]targe%f[%A]")
 end
 
+local armorSlots = {
+    armor = "(body armor)", mail = "(body armor)", breastplate = "(body armor)",
+    cuirass = "(body armor)", hauberk = "(body armor)", brigandine = "(body armor)",
+    helm = "(on head)", helmet = "(on head)", barbuta = "(on head)", coif = "(on head)",
+}
+
+local armorKeywords = {
+    greaves = true, gauntlets = true, vambraces = true, bracers = true,
+    pauldrons = true, sabatons = true,
+}
+
+local function protectiveSlot(item)
+    return isShield(item) and "(shield arm)" or armorSlots[item:match("([a-z]+)$")]
+end
+
+local function brokenCarriedSelector(inventory, work)
+    local index = 0
+    for _, item in ipairs(inventory.worn) do
+        if matchesKeyword(item, work.keyword) then index = index + 1 end
+    end
+    for _, item in ipairs(inventory.carried) do
+        if matchesKeyword(item, work.keyword) then
+            index = index + 1
+            if isBroken(item) and armorType(item) == work.wanted then
+                return numbered(work.keyword, index)
+            end
+        end
+    end
+end
+
 function Gear:status()
     local work = self.gearReplacement or self.pendingGear["(shield arm)"] or self.pendingGear["(body armor)"]
+    if not work then local _, pending = next(self.pendingGear); work = pending end
     return work and (self.action or ("Replacing " .. work.wanted))
 end
 
@@ -98,18 +133,17 @@ function Gear:restore(previous)
     self.lastShield, self.lastArmor = previous.lastShield, previous.lastArmor
     self.shieldChecked, self.replacementArmor = previous.shieldChecked, previous.replacementArmor
     -- Reconfirm inventory before reissuing any interrupted equipment command.
-    for slot, item in pairs(previous.pending or {}) do self:queue(item, slot == "(shield arm)") end
+    for slot, item in pairs(previous.pending or {}) do self:queue(item, slot) end
 end
 
-function Gear:queue(item, shield)
+function Gear:queue(item, slot)
     local wanted = armorType(itemName(item))
     local keyword = gearKeyword(wanted, self.objectKeywords)
     if not wanted:match("^[a-z][a-z0-9 '%-]*$") or not keyword or not keyword:match("^[a-z][a-z%-]*$") then return end
-    local slot = shield and "(shield arm)" or "(body armor)"
     if self.gearReplacement and self.gearReplacement.slot == slot then return end
     if self.pendingGear[slot] then return end
     self.pendingGear[slot] = {
-        wanted = wanted, keyword = keyword, slot = slot, tried = {}, opened = {}, packIndex = 1,
+        wanted = wanted, keyword = keyword, slot = slot, tried = {}, opened = {}, packIndex = 1, stowTried = {},
     }
     self.message("Replacing ruined " .. wanted .. ".")
 end
@@ -117,7 +151,7 @@ end
 function Gear:checkShield(readied)
     if readied == false and not self.gearReplacement and self.lastShield and not self.shieldChecked then
         self.shieldChecked = true
-        self:queue(self.lastShield, true)
+        self:queue(self.lastShield, "(shield arm)")
     elseif readied == true and not self.gearReplacement and not self.pendingGear["(shield arm)"] then
         self.shieldChecked = false
     end
@@ -155,6 +189,9 @@ function Gear:observe(line, now)
     end
     if self.readingEquipped then
         local item, slot = inventoryItem(line)
+        if slot == "(body armor)" or slot == "(shield arm)" or (item and armorKeywords[item:match("([a-z]+)$")]) then
+            self.wornSlots[armorType(item)] = slot
+        end
         if slot == "(shield arm)" then self.lastShield, self.sawShield = item, true end
         if slot == "(body armor)" then self.lastArmor = armorType(item) end
     end
@@ -164,19 +201,15 @@ function Gear:observe(line, now)
         or line:match("^Your (.-) just broke!$") or line:match("^Your (.-) breaks!$")
         or line:match("^Your (.-) shatters[!.]$") or line:match("^Your (.-) is ruined!$")
         or line:match("^Your (.-) falls apart!$")
-    if broken then
-        local item = itemName(broken)
-        if armorType(item) == self.replacementArmor then self.replacementArmor = nil end
-        self:queue(item, isShield(item))
-    elseif failedGear then
-        local item = armorType(itemName(failedGear))
-        if isShield(item) then
+    if broken or failedGear then
+        local item = armorType(itemName(broken or failedGear))
+        local slot = self.wornSlots[item] or protectiveSlot(item)
+        if not slot and (broken or item == self.lastArmor) then slot = "(body armor)" end
+        if slot == "(shield arm)" then
             self.shieldChecked = true
-            self:queue(item, true)
-        elseif item == self.lastArmor or item == "copper armor" or item == spareBodyArmor[1] or item == spareBodyArmor[2] then
-            if item == self.replacementArmor then self.replacementArmor = nil end
-            self:queue(item, false)
         end
+        if item == self.replacementArmor then self.replacementArmor = nil end
+        if slot then self:queue(item, slot) end
     end
 
     if not work then return end
@@ -210,8 +243,28 @@ function Gear:observe(line, now)
         end
     end
 
-    if work.waiting == "open" then
+    if work.waiting == "open" or work.waiting == "stow open" then
         if line:match("^You open the .+%.$") or line == "But it's already opened!" then
+            work.waiting = nil
+            self.release(now)
+        end
+    elseif work.waiting == "stow" then
+        local item = line:match("^You place the (.+) within your .-backpack%.$")
+        if item then
+            item = itemName(item)
+            local matched = isBroken(item) and armorType(item) == work.wanted
+            work.waiting, work.inventory = nil, nil
+            if matched then
+                work.stowTried = {}
+                work.tried, work.packIndex, work.inside = {}, 1, nil
+            else
+                self.message("Backpack placement did not match the broken " .. work.wanted .. ". Check inventory.")
+                work.stowUnconfirmed = true
+            end
+            self.release(now)
+        elseif line == "I don't see what you are referring to." or line:match("^You see no ")
+            or line:match("^You need to unready ") or line:match("^You can't ")
+            or line:match("^You cannot ") or line:match("^There is not enough room ") then
             work.waiting = nil
             self.release(now)
         end
@@ -244,6 +297,8 @@ function Gear:observe(line, now)
             self.release(now)
             if item and acceptsReplacement(work, itemName(item)) then
                 work.tried = {}
+                -- A spare taken from the backpack can make room for the broken piece.
+                if work.stowBlocked then work.stowTried = {} end
             end
         end
     elseif work.waiting == "wear" then
@@ -269,9 +324,9 @@ function Gear:step(now)
     local work = self.gearReplacement
     local pending = self.pendingGear
     if not work and pending then
-        local slot = pending["(shield arm)"] and "(shield arm)" or "(body armor)"
-        work = pending[slot]
-        pending[slot], self.gearReplacement = nil, work
+        work = pending["(shield arm)"] or pending["(body armor)"]
+        if not work then local _, other = next(pending); work = other end
+        if work then pending[work.slot], self.gearReplacement = nil, work end
     end
     if not work then return false end
     if work.waiting then
@@ -280,6 +335,10 @@ function Gear:step(now)
             local phase = work.waiting == "inventory" and "verify inventory" or "confirm removal"
             self:finish("Could not " .. phase .. " while replacing " .. work.wanted .. ".")
             return next(pending) ~= nil
+        elseif work.waiting == "stow" then
+            work.inventory = nil
+        elseif work.waiting == "stow open" then
+            work.stowTried[work.openingForStow] = true
         elseif work.waiting == "wear" or work.waiting == "get" then
             work.inventory = nil
             if work.waiting == "get" and not (work.inside and #work.inside > 0) then
@@ -302,6 +361,29 @@ function Gear:step(now)
     if not inventory then return request("inventory", "inventory", "Checking replacement gear inventory") end
     local equippedItem = inventory.equippedItem
     local slotName = work.slot:sub(2, -2)
+    local brokenEquipped = equippedItem and isBroken(equippedItem) and armorType(equippedItem) == work.wanted
+    if not brokenEquipped and not work.stowUnconfirmed then
+        local selector = brokenCarriedSelector(inventory, work)
+        if selector then
+            for _, pack in ipairs(inventory.packs) do
+                if not work.stowTried[pack.command] then
+                    if pack.closed then
+                        pack.closed = false
+                        work.opened[pack.command] = true
+                        work.openingForStow = pack.command
+                        return request("open " .. pack.command, "stow open", "Opening backpack for broken " .. work.wanted)
+                    end
+                    work.stowTried[pack.command] = true
+                    return request("put " .. selector .. " in " .. pack.command, "stow",
+                        "Stowing broken " .. work.wanted)
+                end
+            end
+            if not work.stowBlocked then
+                work.stowBlocked = true
+                self.message("Could not stow the broken " .. work.wanted .. " yet. Looking for a spare.")
+            end
+        end
+    end
     if equippedItem then
         if acceptsReplacement(work, equippedItem) then
             if work.slot == "(shield arm)" then self.shieldChecked = true end
