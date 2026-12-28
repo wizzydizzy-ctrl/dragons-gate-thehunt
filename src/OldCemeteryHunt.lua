@@ -3774,8 +3774,11 @@ end
 
 function hunt.command(action, commandName)
     action = (action or ""):lower():match("^%s*(.-)%s*$"):gsub("%s+", " ")
-    local command, value = action:match("^(%S+) ?(.*)$")
     local grindCommand = commandName == "grindturning"
+    if action == "" then
+        action = hunt.running and hunt.grindTurning == grindCommand and "stop" or "start"
+    end
+    local command, value = action:match("^(%S+) ?(.*)$")
     local combinedLootCommand = command == "loot" or command == "looting"
     if combinedLootCommand then
         local category, setting = value:match("^(%S+) ?(.*)$")
@@ -3790,11 +3793,11 @@ function hunt.command(action, commandName)
     local validToggle = toggle and (value == "" or value == "on" or value == "off")
     if action == "help" then
         if grindCommand then
-            message("grindturning start|stop|status|help\n"
+            message("grindturning toggles the session. Explicit commands: start, stop, status, help.\n"
                 .. "Toggles: attack, group, loot coins, loot items, strip. Add on or off to set a toggle.\n"
                 .. "Use wset to select the attack style.", "GrindTurning")
         else
-            message("thehunt start|stop|status|help\n"
+            message("thehunt toggles the session. Explicit commands: start, stop, status, help.\n"
                 .. "Toggles: turn, walking, nest, group, share, loot coins, loot items. Add on or off to set a toggle.\n"
                 .. "Other commands: targets undead|living|both, healer NAME|off, share NAME, wset.")
         end
@@ -3804,10 +3807,10 @@ function hunt.command(action, commandName)
         message("GrindTurning is stopped.", "GrindTurning")
     elseif commandName == "thehunt" and action == "stop" and hunt.running and hunt.grindTurning then
         message("TheHunt is stopped. GrindTurning is active.", "TheHunt")
-    elseif commandName == "thehunt" and (action == "" or action == "status") and hunt.running and hunt.grindTurning then
+    elseif commandName == "thehunt" and action == "status" and hunt.running and hunt.grindTurning then
         message("TheHunt is stopped. Use grindturning status for the active session.", "TheHunt")
-    elseif grindCommand and (action == "" or action == "status") and not (hunt.running and hunt.grindTurning) then
-        message(table.concat({ "GrindTurning is stopped. Type grindturning start to begin.",
+    elseif grindCommand and action == "status" and not (hunt.running and hunt.grindTurning) then
+        message(table.concat({ "GrindTurning is stopped. Type grindturning to start.",
             grindToggles.attack.status(), grindToggles.group.status(), grindToggles.coins.status(), grindToggles.items.status(),
             grindToggles.strip.status() }, "\n"), "GrindTurning")
     elseif combinedLootCommand and (value == "" or value == "on" or value == "off") then
@@ -3817,7 +3820,7 @@ function hunt.command(action, commandName)
         setHuntToggle(toggles.items, enabled)
         message(grindCommand and (toggles.coins.status() .. "\n" .. toggles.items.status()) or huntLootStatus(),
             grindCommand and "GrindTurning" or "TheHunt")
-    elseif (grindCommand and action ~= "" and action ~= "status" and action ~= "stop" and command ~= "share" and not validToggle)
+    elseif (grindCommand and action ~= "status" and action ~= "stop" and command ~= "share" and not validToggle)
         or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "nest")) then
         message("Use grindturning start, stop, status, attack, group, share, loot coins, loot items, or strip. Use wset to select the attack style.")
     elseif validToggle then
@@ -3846,7 +3849,7 @@ function hunt.command(action, commandName)
             if hunt.running then refreshTarget() end
         end
         message("Targets: " .. hunt.targetMode .. ".")
-    elseif action == "" or action == "status" then
+    elseif action == "status" then
         local status
         if not hunt.running then status = "Stopped."
         elseif nestRestricted() and not nestExits[hunt.room] then status = "Paused outside Beast's Nest (rooms 8452–8468)."

@@ -199,7 +199,7 @@ function package.run(action, aliasName)
         return package.setStyle(style, subtype ~= "" and subtype or nil)
     end
 
-    if action == "" or action == "status" or action == "help" then
+    if action == "status" or action == "help" then
         package.say("Version " .. package.version .. ".")
     end
     if action == "help" then

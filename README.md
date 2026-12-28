@@ -21,9 +21,10 @@ The same line installs TheHunt on a fresh profile, upgrades the older local alia
 
 ## Commands
 
-Type `thehunt` by itself to see its status. Use `thehunt start` and `thehunt stop` to control the session.
+Type `thehunt` to start or stop. Use `thehunt status` to check the session. Explicit `start` and `stop` commands also work.
 
 ```text
+thehunt
 thehunt start
 thehunt stop
 thehunt status
