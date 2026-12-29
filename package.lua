@@ -143,13 +143,19 @@ function package.pauseForUpdate()
     local player = character()
     local recovery = engine.recoveryState()
     engine.stop("Paused to apply the update.")
-    return { player = player, recovery = recovery }
+    return { player = player, recovery = recovery, party = engine.party, wasIdle = not recovery }
 end
 
 function package.resumeAfterUpdate(session)
     local player, hp = character()
-    if not player or player ~= session.player or not hp or hp <= 0 then
+    if not player or player ~= session.player then
+        if session.wasIdle then return end
         return package.say("The character changed or cannot continue. Use " .. command .. " start when ready.")
+    end
+    if session.party then engine.party = session.party end
+    if session.wasIdle then return end
+    if not hp or hp <= 0 then
+        return package.say("The character cannot continue. Use " .. command .. " start when ready.")
     end
     engine.resume(session.recovery)
     if package.isRunning() then package.say("Resumed after the update.") end

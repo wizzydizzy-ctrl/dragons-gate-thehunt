@@ -10,7 +10,8 @@
 -- With confirmed groupmates present, finish combat before stripping or picking up loot.
 -- Back out of rooms with four or more living mobs when grouped without a healer.
 -- Auto-walk and pursuit wait while a groupmate in the room is seated or resting.
--- Dragons treat to full HP in a clear room while the group rests and stand when they do.
+-- In a clear room, rest with your leader or followers. Stand at full HP or when they stand.
+-- Fighters defend confirmed groupmates when a monster attacks them.
 -- thehunt share       Toggle combat with anyone present. Resets off on each hunt start.
 -- thehunt share NAME  Allow one named player in this room until you leave or stop.
 -- thehunt share off   Turn sharing off and clear the room exception.
@@ -132,6 +133,7 @@ local settings = {
     recoveryQueueGrace = 5,
     roomReplyTimeout = 3,
     combatReplyTimeout = 10,
+    defendRetryDelay = 8,
     runeRefreshInterval = 60,
     actionReplyDelay = 0.20,
     lootReplyDelay = 0.40,
@@ -466,7 +468,7 @@ local fatigueWeapons = { "mace", "spear" }
 local priorityLoot = {}
 for _, keyword in ipairs(pickupOrder) do priorityLoot[keyword] = true end
 local serverTimedActions = {
-    attack = true, turn = true, strip = true, treat = true, heal = true, vigor = true,
+    attack = true, defend = true, turn = true, strip = true, treat = true, heal = true, vigor = true,
     globe = true, ["lay hands"] = true,
 }
 
@@ -869,7 +871,7 @@ local function observeParty(line)
         or line:match("^You remove (" .. characterWord .. ") from your group[.!]$")
     local disbanded = line:match("^(" .. characterWord .. ") disbands %a+ group[.!]$")
     local droppedBy = line:match("^(" .. characterWord .. ") removes you from %a+ group[.!]$")
-    if line == "You leave the group." or line == "You disband your group."
+    if line == "You leave the group." or line == "You disband your group." or line == "You are not in a group."
         or (party.leader and (party.leader == normalized(disbanded) or party.leader == normalized(droppedBy)
             or party.leader == normalized(removed))) then
         party.leader, party.followers = nil, {}
@@ -917,7 +919,8 @@ local function observeGroupPosture(line)
         or action == "tends her wounds" or action == "tends their wounds" then
         resting[key] = name
     elseif action == "stands up" or action == "stands" or action == "gets up"
-        or action == "rises to his feet" or action == "rises to her feet" then
+        or action == "rises to his feet" or action == "rises to her feet" or action == "rises to their feet"
+        or action:match("^just went ") then
         resting[key] = nil
     end
 end
@@ -928,7 +931,7 @@ local function groupCombatEnabled()
 end
 
 local function seatedGroupmate()
-    local party = groupCombatEnabled() and currentParty()
+    local party = not hunt.grindTurning and currentParty()
     if not party then return end
     for name, display in pairs(hunt.restingRoomPlayers or {}) do
         if party.leader == name or party.followers[name] then return display end
@@ -1251,6 +1254,7 @@ local function onRoomChange()
     end
     hunt.pendingDirection = nil
     hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
+    hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
     hunt.crowdEscape, hunt.escapeTried = nil, {}
     local pursuit = hunt.pursuit
     if pursuit and pursuit.departed and pursuit.origin == hunt.room and pursuit.direction == hunt.lastDirection then
@@ -2199,6 +2203,61 @@ local fatigueConditions = {
     { "very tired", 2 }, { "fatigued", 2 },
 }
 
+local defendingVerbs = {
+    attacks = true, bites = true, claws = true, grabs = true, hacks = true, kicks = true,
+    lunges = true, punches = true, slashes = true, snaps = true, stabs = true, swipes = true, thrusts = true,
+}
+
+local function observeDefense(line, now)
+    if hunt.grindTurning then return end
+
+    local reply = hunt.defendReply
+    if reply then
+        local defended = line:match("^You move in front of (" .. characterWord .. ") and accept all .- attackers%.$")
+        if normalized(defended) == reply.member or line == "I don't see what you are referring to."
+            or line == "You must stand up first!" or line == "** Command Queue Cleared."
+            or line:match("^%* Type%-ahead queue full") then
+            hunt.defendReply = nil
+            if hunt.lastAction == "defend" then releaseActionDelay() end
+        end
+    end
+
+    local attack, name = line:match("^The (.+) at (" .. characterWord .. ")!$")
+    if not attack then return end
+    attack = attack:lower()
+    local verb = attack:match(" (%a+) with .+$") or attack:match(" (swings) .+$") or attack:match(" (%a+)$")
+    if verb ~= "swings" and not defendingVerbs[verb] then return end
+    local member = normalized(name)
+    local party = currentParty()
+    if not party or (party.leader ~= member and not party.followers[member])
+        or currentClass(hunt.character) ~= "fighter" then return end
+    if not (reply and reply.member == member) and now >= (hunt.defendAfter[member] or 0) then
+        hunt.defendRequests[member] = { name = name, expires = now + settings.combatReplyTimeout }
+    end
+    if hunt.roomClear then refreshTarget() end
+end
+
+local function stepDefense(now)
+    if hunt.grindTurning or not hunt.inScope or hunt.readingRoom then return false end
+    local party = currentParty()
+    if not party then return false end
+    for member, request in pairs(hunt.defendRequests) do
+        if request.expires <= now or (party.leader ~= member and not party.followers[member]) then
+            hunt.defendRequests[member] = nil
+        elseif sitting == true or hunt.lyingDown then
+            issue("stand", 2, "stand")
+            return true
+        else
+            hunt.defendRequests[member] = nil
+            hunt.defendAfter[member] = now + settings.defendRetryDelay
+            hunt.defendReply = { member = member, deadline = now + settings.defendRetryDelay }
+            issue("defend " .. request.name, 2, "defend")
+            return true
+        end
+    end
+    return false
+end
+
 local function observeGroupDamage(line)
     if hunt.grindTurning or not hunt.groupEnabled or not hunt.canTurn then return end
     local now = getEpoch()
@@ -2652,6 +2711,7 @@ local function onOutput(line)
     hunt.observeYardPractice(line, now)
     if not hunt.running then return end
     observeGroupPosture(line)
+    observeDefense(line, now)
     observeGroupDamage(line)
     local delay = tonumber(line:match("^%[([%d.]+) sec%. delay%]$"))
     if hunt.grindTurning then
@@ -2874,7 +2934,8 @@ local function onOutput(line)
         standing, sitting = true, false
         hunt.lyingDown = false
         if hunt.lastAction == "stand" then releaseActionDelay() end
-    elseif line == "Target is not injured." and hunt.lastAction == "treat" and hunt.treating then
+    elseif line == "Target is not injured." and hunt.lastAction == "treat"
+        and (hunt.treating or hunt.treatingWithGroup) then
         local data = vitals()
         hunt.noTreatInjuryHP = tonumber(data.hp)
         releaseActionDelay()
@@ -3558,8 +3619,7 @@ local function treatAfterCombat(name, needsTreatment, fatigue)
     end
 
     if not hunt.treating then
-        message(hunt.treatingWithGroup and "Group is resting. Treating to full HP."
-            or "Room clear. Treating until HP is above 85%.")
+        message("Room clear. Treating until HP is above 85%.")
     end
     hunt.treating = true
     if sitting ~= true then
@@ -3568,6 +3628,41 @@ local function treatAfterCombat(name, needsTreatment, fatigue)
         issue("treat " .. name, 7.25, "treat")
     end
     return true
+end
+
+local function restWithGroup(name, hp, hpMax, fatigue)
+    if hunt.grindTurning or not hunt.inScope or hunt.readingRoom or hunt.needsLook then return false end
+
+    local resting = hunt.roomClear and seatedGroupmate()
+    if resting then
+        if not hunt.treatingWithGroup then
+            hunt.treatingWithGroup, hunt.treating, hunt.finishedGroupRest = true, false, false
+            if hp < hpMax and not hunt.noTreatInjuryHP then
+                message(resting .. " is resting. Treating to full HP while the group rests.")
+            end
+        end
+        if hp >= hpMax or hunt.noTreatInjuryHP then
+            if sitting == true or hunt.lyingDown then
+                issue("stand", 2, "stand")
+                return true
+            end
+        elseif sitting ~= true then
+            issue("sit", 2, "sit")
+            return true
+        elseif not fatigue or fatigue > 0 then
+            issue("treat " .. name, 7.25, "treat")
+            return true
+        end
+    elseif hunt.treatingWithGroup then
+        hunt.treatingWithGroup = false
+        -- A departing group should not have to wait on the usual clear-room recovery.
+        hunt.finishedGroupRest = hunt.roomClear
+        if sitting == true or hunt.lyingDown then
+            issue("stand", 2, "stand")
+            return true
+        end
+    end
+    return false
 end
 
 function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied)
@@ -3814,6 +3909,10 @@ local function tick()
     if hunt.pendingDirection and hunt.lastAction == "walk" and hunt.inMercenaryYard() then
         hunt.rejectYardWalk(now)
     end
+    if hunt.defendReply then
+        if not hunt.lowHealthRetreat and now < hunt.defendReply.deadline then return end
+        hunt.defendReply = nil
+    end
     if hunt.yardCombat then
         if not hunt.lowHealthRetreat and now < hunt.yardCombat.deadline then return end
         hunt.yardCombat = nil
@@ -3873,18 +3972,26 @@ local function tick()
         backOutOfCrowd(now)
         return
     end
+    local report = hunt.recoveryHealth
+    if report and hp == report.gmcpHP and report.hpMax > 0 then hp, hpMax = report.hp, report.hpMax end
+    if hunt.noTreatInjuryHP and hp < hunt.noTreatInjuryHP then hunt.noTreatInjuryHP = nil end
+
+    if stepDefense(now) then return end
+
     if occupied then
         hunt.pursuit = nil
-        if hunt.yardBlockedExits and hunt.walk and hunt.needsLook then
+        if restWithGroup(name, hp, hpMax, fatigue) then return end
+        local party = currentParty()
+        local checkGroup = not hunt.grindTurning and not hunt.inScope
+            and party and (party.leader or next(party.followers))
+        if hunt.needsLook and (checkGroup or hunt.treatingWithGroup or seatedGroupmate()
+            or (hunt.yardBlockedExits and hunt.walk)) then
             if now >= hunt.lookAfter then lookRoom(now) end
         elseif not hunt.grindTurning and hunt.inScope and not hunt.needsLook then
             walkNext(true)
         end
         return
     end
-
-    local report = hunt.recoveryHealth
-    if report and hp == report.gmcpHP and report.hpMax > 0 then hp, hpMax = report.hp, report.hpMax end
     local health = hp / hpMax
     local energy = fatigue and fatigueMax and fatigueMax > 0 and fatigue / fatigueMax
     local canCast = data.weapon_readied == false
@@ -3934,22 +4041,15 @@ local function tick()
     end
 
     if canLoot and lootNext(now) then return end
+    if restWithGroup(name, hp, hpMax, fatigue) then return end
     local groupHealer = not grindTurning and profile.groupHealer and cleric and withGroup
-    if hunt.noTreatInjuryHP and hp < hunt.noTreatInjuryHP then hunt.noTreatInjuryHP = nil end
     local needsRoomTreat = not grindTurning and hunt.roomClear
+        and not hunt.treatingWithGroup and not hunt.finishedGroupRest
         and health <= settings.emptyRoomGoal and not hunt.noTreatInjuryHP
     local deferWeaponFallback = cleric and canCast and energy and hunt.clericVigorActive
     if not grindTurning and not groupHealer and (not isDragon or hunt.target) then
         if not deferWeaponFallback and switchWeaponWhenTired(energy, data.weapon_readied) then return end
         if not isDragon and not needsRoomTreat and not hunt.treating and chaseNext() then return end
-    end
-
-    if isDragon and hunt.treatingWithGroup and (hunt.target or not seatedGroupmate()) then
-        if sitting == true or hunt.lyingDown then
-            issue("stand", 2, "stand")
-            return
-        end
-        hunt.treatingWithGroup, hunt.treating, hunt.finishedGroupRest = false, false, not hunt.target
     end
 
     if (grindTurning or hunt.target) and cleric and useLayHands and health < sitBelow and not hunt.recovering then
@@ -3998,15 +4098,7 @@ local function tick()
         if not needsRoomTreat and not hunt.treating and chaseNext() then return end
     end
 
-    if not grindTurning then
-        local groupRest = isDragon and hunt.roomClear and seatedGroupmate()
-        if groupRest then
-            hunt.treatingWithGroup = true
-            if health < 1 and not hunt.noTreatInjuryHP and treatAfterCombat(name, true, fatigue) then return end
-        elseif treatAfterCombat(name, needsRoomTreat, fatigue) then
-            return
-        end
-    end
+    if not grindTurning and treatAfterCombat(name, needsRoomTreat, fatigue) then return end
 
     if not hunt.target then
         if not grindTurning and hunt.roomClear and canCast and cleric and health <= settings.emptyRoomGoal then
@@ -4126,6 +4218,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
     hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
+    hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
     hunt.crowdedRooms, hunt.crowdEscape, hunt.escapeTried = {}, nil, {}
     hunt.lowHealthRetreat = previous and previous.lowHealthRetreat or nil
     hunt.pursuit = nil
@@ -4165,6 +4258,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         hunt.shareAll, hunt.namedHealer = previous.shareAll, previous.namedHealer
         if previous.room == hunt.room then
             hunt.sharedRoom = previous.sharedRoom
+            hunt.treatingWithGroup, hunt.finishedGroupRest = previous.treatingWithGroup, previous.finishedGroupRest
             hunt.pickupRequest, hunt.containerWork = previous.pickupRequest, previous.containerWork
             hunt.lootSwap, hunt.swapTried, hunt.swapTarget = previous.lootSwap, previous.swapTried, previous.swapTarget
             hunt.autoDroppedLoot = previous.autoDroppedLoot or {}
@@ -4199,6 +4293,7 @@ function hunt.recoveryState()
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
         clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
+        treatingWithGroup = hunt.treatingWithGroup, finishedGroupRest = hunt.finishedGroupRest,
     }
 end
 
@@ -4449,6 +4544,7 @@ function hunt.command(action, commandName)
         elseif nestRestricted() and not nestExits[hunt.room] then status = "Paused outside Beast's Nest (rooms 8452–8468)."
         elseif hunt.lowHealthRetreat then status = "Low-HP retreat. Finding a clear room and recovering above 85%."
         elseif hunt.crowdEscape then status = "Too many living mobs without a group healer. Waiting to leave."
+        elseif hunt.treatingWithGroup then status = "Taking a recovery break with the group."
         elseif roomOccupied() then
             local party = currentParty()
             status = hunt.walk and not (party and party.leader) and "Another player is in the room. Walking only."

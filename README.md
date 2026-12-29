@@ -41,11 +41,13 @@ thehunt rollback
 - Strips corpses and collects supported loot when enabled. Uses item-specific pickup keywords and skips recognized food and drinks. Waits for the pickup or refusal before sending the next loot command. Known loot is picked up in descending base-cost order after coins. It counts equipped and carried items and keeps one of the 25 slots free. At the reserve it drops cheaper eligible items only for a higher-value pickup, making enough space before sending the pickup. It protects equipped gear, backpacks, container contents, spare armor and shields, and items with unknown values. Pickup words that succeed are shared with the other item commands in the same Mudlet profile. In group combat it finishes the fight before stripping and looting.
 - Below 33% HP, leaves combat and looks for a room without hostile mobs, even when random walking is off. It retries blocked exits and resumes after treating above 85% HP.
 - After clearing and looting a room, sits and treats until HP is above 85%, then stands before moving. If another monster arrives, it resumes combat.
+- In a clear room, sits and treats alongside a resting leader or follower at any health below full. Stands when healed or when the group gets up, then waits to move until group members are standing. Group recovery works with the group combat switch on or off.
 - Stows broken armor, mail, shields, bucklers, and similar protective gear in an accessible backpack, then equips an intact spare from your inventory or backpack. It verifies the equipped item before resuming and gives urgent healing priority.
 - Can walk through normal exits, avoid immediately doubling back, and follow a fleeing target when appropriate. Walking starts off. `cemhunt start` limits the hunt to the Old Cemetery.
 - Respects other players in the room through its group and sharing settings. It can pause combat around other players and pass through when walking is enabled.
 - Retries an incomplete room view once. If it still cannot confirm the room, `thehunt status` identifies the wait. A new `look` or room entry can resume the hunt.
 - A grouped Heart Cleric checks sooner when a teammate joins or takes a heavy hit. Checks are spaced out when the group is stable, and a check still runs when the fight ends.
+- Fighters use `defend <name>` to take over a confirmed groupmate's attackers. They stand first if seated and wait for the game's reply before sending another command.
 
 Common switches include `thehunt turn`, `thehunt walking`, `thehunt nest`, `thehunt group`, `thehunt share`, `thehunt loot coins`, and `thehunt loot items`. Run a switch by itself to toggle it or add `on` or `off`. Use `thehunt targets undead|living|both` to set which targets to engage.
 

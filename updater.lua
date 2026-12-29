@@ -66,7 +66,7 @@ end
 local function replace(candidate, backup, targetVersion)
     cleanup()
     local session
-    if package.isRunning() then session = package.pauseForUpdate() end
+    if package.pauseForUpdate then session = package.pauseForUpdate() end
     local function resume(entry)
         if session then entry.resumeAfterUpdate(session) end
     end
