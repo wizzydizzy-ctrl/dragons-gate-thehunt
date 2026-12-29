@@ -122,7 +122,7 @@ local settings = {
     dragonVigorBelow = 0.50,
     sitBelow = 0.33,
     resumeAt = 0.80,
-    emptyRoomGoal = 0.90,
+    emptyRoomGoal = 0.85,
     weaponBelow = 0.10,
     restoreStyleAbove = 0.90,
     spellRetry = 12,      -- Minimum seconds between attempts of the same spell
@@ -2785,10 +2785,13 @@ local function onOutput(line)
         standing, sitting = true, false
         hunt.lyingDown = false
         if hunt.lastAction == "stand" then releaseActionDelay() end
-    elseif line == "Target is not injured." and hunt.lastAction == "treat"
-        and characterProfile(normalized(hunt.character)).dragonRecovery then
+    elseif line == "Target is not injured." and hunt.lastAction == "treat" and hunt.treating then
         local data = vitals()
         hunt.noTreatInjuryHP = tonumber(data.hp)
+        releaseActionDelay()
+    elseif line == "Target must be sitting or lying upon the ground to be healed."
+        and hunt.lastAction == "treat" and hunt.treating then
+        sitting, standing, hunt.lyingDown = false, true, false
         releaseActionDelay()
     elseif line == "You lie down." or line == "You settle in to rest." or line == "You are already resting!" then
         standing, sitting, hunt.lyingDown = false, false, true
@@ -3440,7 +3443,7 @@ local function careForGroup(groupmates, name, profile, canCast, now)
     return false
 end
 
-local function treatAfterCombat(name, needsTreatment, isDragon)
+local function treatAfterCombat(name, needsTreatment, fatigue)
     if not hunt.roomClear or not needsTreatment then
         if hunt.treating then
             if sitting == true or hunt.lyingDown then issue("stand", 2, "stand"); return true end
@@ -3449,14 +3452,14 @@ local function treatAfterCombat(name, needsTreatment, isDragon)
         return false
     end
 
-    if not hunt.treating and isDragon then
+    if not hunt.treating then
         message(hunt.treatingWithGroup and "Group is resting. Treating to full HP."
-            or "Room clear. Treating to 80% HP.")
+            or "Room clear. Treating until HP is above 85%.")
     end
     hunt.treating = true
     if sitting ~= true then
         issue("sit", 2, "sit")
-    else
+    elseif not fatigue or fatigue > 0 then
         issue("treat " .. name, 7.25, "treat")
     end
     return true
@@ -3729,10 +3732,13 @@ local function tick()
 
     if canLoot and lootNext(now) then return end
     local groupHealer = not grindTurning and profile.groupHealer and cleric and withGroup
+    if hunt.noTreatInjuryHP and hp < hunt.noTreatInjuryHP then hunt.noTreatInjuryHP = nil end
+    local needsRoomTreat = not grindTurning and hunt.roomClear
+        and health <= settings.emptyRoomGoal and not hunt.noTreatInjuryHP
     local deferWeaponFallback = cleric and canCast and energy and hunt.clericVigorActive
     if not grindTurning and not groupHealer and (not isDragon or hunt.target) then
         if not deferWeaponFallback and switchWeaponWhenTired(energy, data.weapon_readied) then return end
-        if not isDragon and chaseNext() then return end
+        if not isDragon and not needsRoomTreat and not hunt.treating and chaseNext() then return end
     end
 
     if isDragon and hunt.treatingWithGroup and (hunt.target or not seatedGroupmate()) then
@@ -3786,20 +3792,17 @@ local function tick()
 
     if groupHealer then
         if careForGroup(groupmates, nameKey, profile, canCast, now) then return end
-        if chaseNext() then return end
+        if not needsRoomTreat and not hunt.treating and chaseNext() then return end
     end
 
-    if isDragon then
-        if hunt.noTreatInjuryHP and hp < hunt.noTreatInjuryHP then hunt.noTreatInjuryHP = nil end
-        if hunt.roomClear and seatedGroupmate() then
+    if not grindTurning then
+        local groupRest = isDragon and hunt.roomClear and seatedGroupmate()
+        if groupRest then
             hunt.treatingWithGroup = true
-            if health < 1 and not hunt.noTreatInjuryHP and treatAfterCombat(name, true, true) then return end
-        elseif treatAfterCombat(name, health < settings.resumeAt and not hunt.noTreatInjuryHP
-            and not hunt.finishedGroupRest, true) then
+            if health < 1 and not hunt.noTreatInjuryHP and treatAfterCombat(name, true, fatigue) then return end
+        elseif treatAfterCombat(name, needsRoomTreat, fatigue) then
             return
         end
-    elseif profile.treatAfterFight and treatAfterCombat(name, health <= settings.emptyRoomGoal) then
-        return
     end
 
     if not hunt.target then
@@ -3839,7 +3842,7 @@ local function tick()
 
     if hunt.stepYardPractice(data, now) then return end
     if not hunt.target then
-        if isDragon and chaseNext() then return end
+        if not grindTurning and chaseNext() then return end
         if not grindTurning then walkNext() end
         return
     end
