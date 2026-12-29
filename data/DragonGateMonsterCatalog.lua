@@ -5,6 +5,7 @@ return {
     ["dark hound"] = "hound",
     ["wild beast"] = "beast",
     ["snarling wild beast"] = "beast",
+    ["wild snarling beast"] = "beast",
     ["novice mercenary"] = "mercenary",
     ["mercenary instructor"] = "instructor",
     ork = "ork",
