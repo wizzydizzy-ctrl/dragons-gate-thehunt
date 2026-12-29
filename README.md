@@ -61,6 +61,10 @@ Known failed words are skipped in later sessions. Capacity, weight, and merchant
 
 `check` reports the installed and available versions. Run `update` while the script is running or stopped. The script continues while Mudlet verifies the download, pauses while Mudlet installs it, and resumes if it was still running when the swap began. If installation fails, Mudlet attempts to restore the previous verified release and resume it. Stop the script before running `rollback` to switch to the previous saved release. Updates are manual.
 
+## Mercenary Yard weapon practice
+
+Use `wset weapon` to rotate the short iron rapier, short iron mace, and sword against novice mercenaries. Keep the spares in a carried backpack or your inventory. TheHunt starts with the lowest rank that still has uses remaining. Ties go to piercing, blunt, then sharp. It uses DGHUD Skills data when available, switches when a skill reaches zero uses, and stops when all three are ready to train. It sends `focus off` when Focus Force reaches zero.
+
 ## Build from source
 
 ```bash

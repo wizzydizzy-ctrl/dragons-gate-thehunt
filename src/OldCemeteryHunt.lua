@@ -1253,6 +1253,9 @@ local function onRoomChange()
         hunt.pursuit = nil
     end
     hunt.room = id
+    if hunt.yardPractice then
+        hunt.yardPractice.inventory, hunt.yardPractice.removedHeld = nil, nil
+    end
     hunt.inScope, hunt.readingRoom = false, false
     hunt.finishedGroupRest = false
     hunt.otherPlayers, hunt.sawOtherPlayer = false, false
@@ -1827,6 +1830,7 @@ local function protectedDrop(name, row)
     if containerInfo(name) or name:match("%f[%a]backpacks?%f[%A]")
         or name:match("%f[%a]packs?%f[%A]$") or name:match("%f[%a]quivers?%f[%A]")
         or name:match("%f[%a]runes?%f[%A]") then return true end
+    if hunt.inMercenaryYard() and (name:match("%f[%a]rapier$") or name:match("%f[%a]sword$")) then return true end
     return name == hunt.gear.lastArmor or name == hunt.gear.lastShield
         or name:match("%f[%a]mace%f[%A]") or name:match("%f[%a]spear%f[%A]")
 end
@@ -2210,6 +2214,298 @@ local function rejectCrowdExit()
     return true
 end
 
+do
+    local yardWeapons = {
+        { skill = "piercing weapons", word = "rapier", name = "short iron rapier" },
+        { skill = "blunt weapons", word = "mace", name = "short iron mace" },
+        { skill = "sharp weapons", word = "sword" },
+    }
+
+    function hunt.inMercenaryYard()
+        return hunt.allMobs and not hunt.grindTurning
+            and normalized(hunt.roomTitle):gsub("%.$", "") == "mercenary's guild practice yard"
+    end
+
+    local function yardWeaponBase(name)
+        return (name:gsub("^broken ", ""):gsub("^ruined ", ""):gsub("^damaged ", ""):gsub("^worn ", ""))
+    end
+
+    local function yardWeaponFits(item, choice)
+        if not item or item:match("^broken ") or item:match("^ruined ") then return false end
+        if choice.name then return yardWeaponBase(item) == choice.name end
+        return item:match("%f[%a]sword$") ~= nil
+    end
+
+    local function yardHasWord(name, word)
+        return name:find("%f[%a]" .. word .. "%f[%A]") ~= nil
+    end
+
+    local function yardWeaponSelector(items, expected, word)
+        local count, match = 0, nil
+        for _, name in ipairs(items) do
+            if yardHasWord(name, word) then
+                count = count + 1
+                if not match and name == expected then match = count end
+            end
+        end
+        return match and (match == 1 and word or match .. " " .. word)
+    end
+
+    local function yardReadSkill(work, label, uses, level)
+        label = normalized(label)
+        if label == "focus force" then
+            if uses > 0 then work.focusOff = nil end
+            work.focusUses = uses
+        else
+            for _, choice in ipairs(yardWeapons) do
+                if choice.skill == label then
+                    work.skills[label] = { uses = uses, level = level }
+                    return
+                end
+            end
+        end
+    end
+
+    local function yardHudSkills(work)
+        local state, hud = characterHud(normalized(hunt.character))
+        if not state or not hud then return end
+        local quiet = hud.quiet_refresh
+        local stamp = quiet and quiet.updated and quiet.updated.skill
+        local snapshot = hud.collector and hud.collector.snapshot and hud.collector.snapshot.skills
+        local clock = os.time()
+        if not snapshot or not snapshot.items or snapshot == work.hudSkills
+            or type(stamp) ~= "number" or stamp > clock or clock - stamp > 180 then return end
+        work.hudSkills = snapshot
+        if work.directSkillAt and stamp <= work.directSkillAt then return end
+        for _, row in ipairs(snapshot.items) do
+            local uses, level = tonumber(row.remain), tonumber(row.level)
+            if uses and level then yardReadSkill(work, row.name, uses, level) end
+        end
+    end
+
+    local function yardIssue(work, command, kind, expected)
+        work.pending = { kind = kind, expected = expected, deadline = getEpoch() + 8 }
+        work.sending = true
+        issue(command, 1, "yard practice")
+        work.sending = nil
+    end
+
+    local function yardFinish(work)
+        work.pending = nil
+        if hunt.lastAction == "yard practice" then releaseActionDelay() end
+    end
+
+    function hunt.observeYardPractice(line, now)
+        local work = hunt.yardPractice
+        if not work then return end
+        local lower = line:lower()
+        local label, uses, level = lower:match("^%*?([a-z ]-)%s+(%d+)%s+(%d+)$")
+        if label and work.readingSkills then
+            yardReadSkill(work, label, tonumber(uses), tonumber(level))
+            work.directSkillAt = os.time()
+        elseif lower:match("^skill%s+remain%s+level$") then
+            work.readingSkills = true
+        elseif line == ">" or line:match("^%[%d+%].* hp, .* ftg >$") then
+            work.readingSkills = nil
+        end
+        local ready = lower:match("^you now feel prepared to train further in (.-)[.!]$")
+            or lower:match("^you are ready to train your skill in (.-)[.!]$")
+        if ready == "focus force" then
+            work.focusUses, work.directSkillAt = 0, os.time()
+        elseif ready and work.skills[ready] then
+            work.skills[ready].uses, work.directSkillAt = 0, os.time()
+        end
+        if lower:match("^you get a bonus of .+ because you are focusing your blows") then
+            work.focusOff = nil
+        end
+        if lower == "you no longer concentrate on all your attacks!" then work.focusOff = true end
+        if lower:match("^your .+ just broke!") then
+            work.inventory, work.removedHeld = nil, nil
+        end
+        if not work.pending then return end
+
+        local pending = work.pending
+        local kind = pending.kind
+        local delay = tonumber(lower:match("^%[([%d.]+) sec%. delay%]$"))
+        if delay then
+            pending.deadline = math.max(pending.deadline, now + delay + 5)
+            return
+        end
+        local prompt = line == ">" or line:match("^%[%d+%].* hp, .* ftg >$")
+        if kind == "skill" then
+            if prompt and work.skills["piercing weapons"] and work.skills["blunt weapons"] and work.skills["sharp weapons"] then
+                yardFinish(work)
+            elseif lower:match("^skill%s+remain%s+level$") then
+                pending.header = true
+            elseif prompt and pending.header then
+                hunt.stop("Could not read all three weapon skills. Check skill before restarting.")
+            end
+        elseif kind == "inventory" then
+            if lower == "items equipped:" then pending.section = "equipped"
+            elseif lower == "items carried:" then pending.section = "carried"
+            elseif lower:match("^your inventory totals ") and pending.section == "carried" then
+                work.inventory = pending.inventory or { carried = {} }
+                yardFinish(work)
+            elseif pending.section then
+                local item, slot = gearReplacement.inventoryItem(lower)
+                if item then
+                    local scan = pending.inventory or { carried = {} }
+                    pending.inventory = scan
+                    if pending.section == "carried" then
+                        scan.carried[#scan.carried+1] = item
+                        if yardHasWord(item, "backpack") then
+                            scan.packs = (scan.packs or 0) + 1
+                            scan.closed = item:match("^closed ") ~= nil
+                        end
+                    elseif slot:match("%(right hand%)") or slot:match("%(both hands%)") then
+                        scan.held = item
+                    elseif slot:match("%(left hand%)") and not yardHasWord(item, "lantern") then
+                        scan.leftHand = item
+                    end
+                end
+            end
+        elseif kind == "focus" then
+            if work.focusOff or prompt then work.focusOff = true; yardFinish(work) end
+        end
+        if not work.pending then return end
+
+        local item
+        if kind == "remove" then
+            item = lower:match("^you remove your (.+)%.$") or lower:match("^you return your (.+)%.$")
+                or lower:match("^you sling your (.+)%.$") or lower:match("^you unready your (.+)%.$")
+        elseif kind == "get" then
+            item = lower:match("^you remove the (.+) from your .-backpack%.$")
+        elseif kind == "stow" then
+            item = lower:match("^you place the (.+) within your .-backpack%.$")
+        elseif kind == "ready" then
+            item = lower:match("^the (.+) is now your ready weapon%.$")
+        elseif kind == "open" and (lower:match("^you open .-backpack%.$") or lower == "but it's already opened!") then
+            work.inventory.closed = false
+            return yardFinish(work)
+        end
+        if item then
+            local name = gearReplacement.itemName(item)
+            local expected = pending.expected
+            if (kind == "get" and not yardWeaponFits(name, expected))
+                or (kind ~= "get" and name ~= expected) then
+                return hunt.stop("The weapon reply named " .. name .. ". Check your inventory before restarting.")
+            end
+            local inv = work.inventory
+            if not inv then return hunt.stop("Weapon inventory changed during rotation. Check your equipment before restarting.") end
+            if kind == "remove" then
+                inv.held, work.stow, work.removedHeld = nil, name, true
+                inv.carried[#inv.carried+1] = name
+            elseif kind == "get" then
+                inv.carried[#inv.carried+1] = name
+            else
+                for i, carried in ipairs(inv.carried) do
+                    if carried == name then table.remove(inv.carried, i); break end
+                end
+                if kind == "ready" then inv.held, work.removedHeld = name, nil else work.stow = nil end
+            end
+            return yardFinish(work)
+        end
+
+        if lower == "i don't see what you are referring to." or lower:match("^i see no ")
+            or lower:match("^you have no ") or lower:match("^you don't have ")
+            or lower:match("^you can't ") or lower:match("^you cannot ")
+            or lower:match("^you need to unready ") or lower:match("^no room ")
+            or lower:match("^there is not enough room ") or lower:match("^%* type%-ahead queue full")
+            or lower == "** command queue cleared." then
+            local problem = kind == "get" and ("Could not retrieve a " .. pending.expected.word .. " from your backpack.")
+                or ("Weapon practice paused. " .. line)
+            hunt.stop(problem)
+        end
+    end
+
+    function hunt.stepYardPractice(data, now)
+        if not hunt.inMercenaryYard() then return false end
+        local mode = selectedStyle()
+        local weaponPractice = mode == "weapon" or (mode == "auto" and
+            (data.weapon_readied == true or hunt.yardPractice and hunt.yardPractice.rotating))
+        if not hunt.yardPractice then hunt.yardPractice = { skills = {} } end
+        local work = hunt.yardPractice
+        yardHudSkills(work)
+        if work.focusUses == 0 and not work.focusOff then
+            yardIssue(work, "focus off", "focus")
+            return true
+        end
+        if not weaponPractice or hunt.targetDescription ~= "novice mercenary" then
+            if not weaponPractice then work.rotating = nil end
+            return false
+        end
+        work.rotating = true
+
+        local choice, lowest
+        for _, candidate in ipairs(yardWeapons) do
+            local skill = work.skills[candidate.skill]
+            if not skill then
+                yardIssue(work, "skill", "skill")
+                return true
+            end
+            if skill.uses > 0 and (not lowest or skill.level < lowest) then
+                choice, lowest = candidate, skill.level
+            end
+        end
+        if not choice then
+            hunt.stop("Piercing, Blunt, and Sharp Weapons are all ready to train.")
+            return true
+        end
+
+        local inv = work.inventory
+        if not inv or (data.weapon_readied == true and not inv.held and not work.stow
+            and not work.removedHeld) then
+            yardIssue(work, "inventory", "inventory")
+            return true
+        end
+
+        if (not inv.held and inv.leftHand and data.weapon_readied == true)
+            or (inv.leftHand and inv.held and not yardWeaponFits(inv.held, choice)) then
+            hunt.stop("Free your extra weapon hand before rotating practice weapons.")
+            return true
+        end
+        if not work.stow and yardWeaponFits(inv.held, choice) then
+            if data.weapon_readied ~= true then return true end
+            if work.choice ~= choice then
+                work.choice = choice
+                message("Practicing " .. choice.skill .. " with " .. inv.held .. ".")
+            end
+            return false
+        end
+
+        if inv.packs ~= 1 then
+            hunt.stop("Weapon rotation needs one carried backpack for your practice weapons.")
+            return true
+        end
+        if inv.closed then yardIssue(work, "open backpack", "open"); return true end
+
+        if work.stow then
+            local word = work.stow:match("([a-z'-]+)$")
+            local selector = word and yardWeaponSelector(inv.carried, work.stow, word)
+            if selector then yardIssue(work, "put " .. selector .. " in backpack", "stow", work.stow)
+            else hunt.stop("Could not identify the previous weapon to put in your backpack.") end
+            return true
+        end
+
+        local spare
+        for _, item in ipairs(inv.carried) do
+            if yardWeaponFits(item, choice) then spare = item; break end
+        end
+        if not spare then yardIssue(work, "get " .. choice.word .. " from backpack", "get", choice); return true end
+
+        if inv.held then
+            local word = inv.held:match("([a-z'-]+)$")
+            if word then yardIssue(work, "remove " .. word, "remove", inv.held)
+            else hunt.stop("Could not identify the readied weapon to remove.") end
+        else
+            local selector = yardWeaponSelector(inv.carried, spare, choice.word)
+            if selector then yardIssue(work, "ready " .. selector, "ready", spare)
+            else hunt.stop("Could not identify a carried " .. choice.word .. " to ready.") end
+        end
+        return true
+    end
+end
+
 local function onOutput(line)
     line = line:match("^[%s%c]*(.-)[%s%c]*$")
     local now = getEpoch()
@@ -2217,6 +2513,8 @@ local function onOutput(line)
     observeLootSwap(line, now)
     if not hunt.running then return end
     observeReadiedWeapon(line)
+    hunt.observeYardPractice(line, now)
+    if not hunt.running then return end
     observeGroupPosture(line)
     observeGroupDamage(line)
     local delay = tonumber(line:match("^%[([%d.]+) sec%. delay%]$"))
@@ -3246,6 +3544,11 @@ local function tick()
     if nestRestricted() and not nestExits[hunt.room] then return end
     local now = getEpoch()
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
+    local yardPending = hunt.yardPractice and hunt.yardPractice.pending
+    if yardPending then
+        if now >= yardPending.deadline then hunt.stop("Weapon practice timed out waiting for " .. yardPending.kind .. ".") end
+        return
+    end
     local pendingLoot = hunt.pickupRequest
     local lootDeadline = (pendingLoot and pendingLoot.deadline) or (hunt.lootSwap and hunt.lootSwap.deadline)
         or (hunt.containerWork and hunt.containerWork.waiting)
@@ -3466,6 +3769,7 @@ local function tick()
     if deferWeaponFallback and not grindTurning and not groupHealer and (not isDragon or hunt.target)
         and switchWeaponWhenTired(energy, data.weapon_readied) then return end
 
+    if hunt.stepYardPractice(data, now) then return end
     if not hunt.target then
         if isDragon and chaseNext() then return end
         if not grindTurning then walkNext() end
@@ -3540,6 +3844,10 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.character, hunt.room = name, roomId()
     hunt.sharedRoom, hunt.shareAll = nil, false
     hunt.allMobs = anyArea
+    hunt.yardPractice = previous and previous.yardPractice or nil
+    if hunt.yardPractice then
+        hunt.yardPractice.inventory, hunt.yardPractice.pending, hunt.yardPractice.removedHeld = nil, nil, nil
+    end
     hunt.grindTurning = grindTurning == true
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
@@ -3608,7 +3916,7 @@ function hunt.recoveryState()
         walk = hunt.walk, lastDirection = hunt.lastDirection, shareAll = hunt.shareAll,
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
-        weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering,
+        weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering, yardPractice = hunt.yardPractice,
         pickupRequest = hunt.pickupRequest, containerWork = hunt.containerWork,
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
@@ -3959,6 +4267,16 @@ local ok, err = pcall(function()
     addEvent("sysDataSendRequest", function(_, command)
         command = normalized(command)
         local verb = command:match("^%a+")
+        local practice = hunt.yardPractice
+        if practice and not practice.sending and
+            (verb == "get" or verb == "take" or verb == "drop" or verb == "put"
+                or verb == "wear" or verb == "ready" or verb == "remove" or verb == "unready") then
+            if practice.pending and practice.pending.kind ~= "focus" and practice.pending.kind ~= "skill" then
+                hunt.stop("Another inventory command interrupted weapon rotation.")
+                return
+            end
+            practice.inventory, practice.removedHeld = nil, nil
+        end
         if hunt.lootSwap and hunt.lootSwap.stage ~= "drop" and not hunt.sendingLoot
             and (verb == "get" or verb == "take" or verb == "drop" or verb == "give" or verb == "put"
                 or verb == "wear" or verb == "ready" or verb == "remove" or verb == "unready" or verb == "shop") then
