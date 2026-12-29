@@ -1315,7 +1315,7 @@ local function parseMobList(list)
                 local petKeyword = monsterKeywords[name] or keyword
                 if petKeyword then petKeywords[petKeyword] = true else unknownPet = true end
                 for word in name:gmatch("[a-z0-9'-]+") do petKeywords[word] = true end
-            else
+            elseif name ~= "mercenary instructor" then
                 if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then hunt.skeletonRoom = true end
                 if not corpse then hunt.livingMobCount = hunt.livingMobCount + 1 end
                 if keyword then entries[#entries + 1] = { name = name, keyword = keyword, ordinal = ordinal, corpse = corpse } end

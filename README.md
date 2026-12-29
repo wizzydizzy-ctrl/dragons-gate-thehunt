@@ -49,7 +49,7 @@ Common switches include `thehunt turn`, `thehunt walking`, `thehunt nest`, `theh
 
 ## What it does not do
 
-- It does not target collared pets or deliberately select a target whose keyword could also select a pet. The bundled catalog covers supported targets and spells only.
+- It does not target collared pets or deliberately select a target whose keyword could also select a pet. The bundled catalog covers supported targets and spells only. Mercenary instructors are ignored in the Practice Yard.
 - It does not open doors or use special passages for random walking.
 - It does not cast with a readied weapon. Turn Undead is available to Clerics.
 
