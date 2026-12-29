@@ -1267,7 +1267,7 @@ local function resetRoomActions()
     hunt.diagnosis, hunt.diagnosedGroup = nil, {}
     hunt.groupHit, hunt.groupDamage, hunt.groupHealth = nil, {}, {}
     hunt.defendAssessment, hunt.nextDefendAssessment = nil, 0
-    hunt.externalStrips, hunt.corpseCounts = {}, {}
+    hunt.strippedCorpses = {}
     hunt.groupNeedsFollowUp = nil
 end
 
@@ -1292,6 +1292,7 @@ local function onRoomChange()
         hunt.pursuit = nil
     end
     hunt.room = id
+    hunt.roomTitle = nil
     if hunt.lowHealthRetreat then hunt.lowHealthRetreat.noExitNotice = nil end
     hunt.inScope, hunt.readingRoom = false, false
     hunt.finishedGroupRest = false
@@ -1306,7 +1307,7 @@ end
 local function onRoomTitle(title)
     if hunt.lookDeadline then releaseActionDelay() end
     onRoomChange()
-    if hunt.roomTitle ~= title then resetRoomActions() end
+    if hunt.roomTitle and hunt.roomTitle ~= title then resetRoomActions() end
     hunt.roomTitle = title
     if hunt.yardPractice and not hunt.inMercenaryYard() then
         hunt.yardPractice.inventory, hunt.yardPractice.removedHeld = nil, nil
@@ -1372,7 +1373,6 @@ local function parseMobList(list)
     if unknownPet or hunt.unparsedMobList then return end
     local keywordCounts, corpseCounts = {}, {}
     local skeletonCorpses = {}
-    hunt.corpseCounts = corpseCounts
     for _, entry in ipairs(entries) do
         local keyword = entry.keyword
         local overlapsPet = false
@@ -1402,7 +1402,7 @@ local function parseMobList(list)
                         hunt.corpse, hunt.grindCorpse = numbered, { name = name, slot = slot }
                     end
                 elseif not hunt.grindTurning and hunt.stripEnabled and not hunt.corpse and not hunt.stripTried[numbered]
-                    and slot > (hunt.externalStrips[name] or 0) then
+                    and slot > (hunt.strippedCorpses[name] or 0) then
                     hunt.corpse = numbered
                 end
             else
@@ -1428,23 +1428,21 @@ local function parseMobList(list)
     if hunt.grindTurning then hunt.skeletonCorpses = skeletonCorpses end
 end
 
-function hunt.observePeerStrip(line)
-    if hunt.grindTurning or not hunt.inScope then return false end
-    local player, corpse = line:match("^(" .. characterWord .. ") strips the (.+)'s body%.$")
-    if player and corpse then
-        local name = normalized(corpse):gsub("^%d+%a+ ", "")
-        if monsterKeywords[name] then
-            local previous = hunt.externalStrips[name] or 0
-            local known = hunt.corpseCounts[name]
-            hunt.externalStrips[name] = known and math.min(previous + 1, known)
-                or math.min(previous + 1, 1)
-            if hunt.stripEnabled or hunt.lootEnabled then
-                hunt.corpse, hunt.needsLook = nil, true
-            end
+function hunt.observeCorpseStrip(line)
+    if hunt.grindTurning then return false end
+    local peerCorpse = line:match("^" .. characterWord .. " strips the (.+)'s body%.$")
+    local corpse = peerCorpse or line:match("^You strip the (.+)'s body%.$")
+    if not corpse then return false end
+
+    local name = normalized(corpse):gsub("^%d+%a+ ", "")
+    if monsterKeywords[name] then
+        -- The last room view may predate the kill that produced this corpse.
+        hunt.strippedCorpses[name] = (hunt.strippedCorpses[name] or 0) + 1
+        if hunt.inScope and (hunt.stripEnabled or hunt.lootEnabled) then
+            hunt.corpse, hunt.needsLook = nil, true
         end
-        return true
     end
-    return false
+    return peerCorpse ~= nil
 end
 
 local function turningEnabled()
@@ -3036,13 +3034,13 @@ local function onOutput(line)
         return
     end
 
+    if hunt.observeCorpseStrip(line) then return end
     if hunt.readingRoom and hunt.playerList and not hunt.playerList:match("%.$") then
         if #hunt.playerList + #line <= 4096 then hunt.playerList = hunt.playerList .. " " .. line end
         return
     end
 
     if not hunt.inScope then return end
-    if hunt.observePeerStrip(line) then return end
     if hunt.grindTurning then
         local stripped = hunt.grindStrip and line:match("^You strip the (.+)'s body%.$")
         local pickedUp = line:match("^You pick up (.+)%.$") or line:match("^.+ just picked up (.+)%.$")
@@ -3230,11 +3228,11 @@ local function onOutput(line)
             if hunt.grindAction and hunt.grindAction.kind == "strip" then hunt.grindAction = nil end
         else
             local name = normalized(line:match("^The (.+) turns to dust%.$")):gsub("^%d+%a+ ", "")
-            local external = hunt.externalStrips[name] or 0
-            if external > 0 then hunt.externalStrips[name] = external - 1 end
+            local stripped = hunt.strippedCorpses[name] or 0
+            if stripped > 0 then hunt.strippedCorpses[name] = stripped - 1 end
             if hunt.lastAction == "strip" then
                 hunt.stripTried = {}
-            elseif external == 0 or not (hunt.stripEnabled or hunt.lootEnabled) then
+            elseif stripped == 0 or not (hunt.stripEnabled or hunt.lootEnabled) then
                 return
             end
         end
@@ -4355,6 +4353,11 @@ local function tick()
         and (hunt.recovering or health < sitBelow)
     local healingUrgently = useLayHands and (hunt.recovering or ((grindTurning or hunt.target) and health < sitBelow))
 
+    if not grindTurning and grouped and energy and hunt.inScope and not healingUrgently then
+        if hunt.groupFatigueNext(name, profile, currentClass(name), canCast, fatigue, energy, now) then return end
+        if hunt.prayer then return end
+    end
+
     if hunt.diagnosis and now >= hunt.diagnosis.deadline then hunt.diagnosis = nil end
     if hunt.inScope and not healingUrgently and not hunt.containerWork and not hunt.diagnosis
         and not hunt.pendingCoinPickup and not hunt.pendingGearPickup then
@@ -4397,10 +4400,6 @@ local function tick()
         elseif energy >= 0.25 then
             hunt.groupFatigueNote = nil
         end
-        if not healingUrgently and hunt.groupFatigueNext(name, profile, currentClass(name), canCast, fatigue, energy, now) then
-            return
-        end
-        if hunt.prayer and not healingUrgently then return end
     end
     if restWithGroup(name, hp, hpMax, fatigue) then return end
     local groupHealer = not grindTurning and profile.groupHealer and cleric and withGroup
@@ -4637,7 +4636,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
             hunt.pickupRequest, hunt.containerWork = previous.pickupRequest, previous.containerWork
             hunt.lootSwap, hunt.swapTried, hunt.swapTarget = previous.lootSwap, previous.swapTried, previous.swapTarget
             hunt.autoDroppedLoot = previous.autoDroppedLoot or {}
-            hunt.externalStrips = previous.externalStrips or {}
+            hunt.strippedCorpses = previous.strippedCorpses or previous.externalStrips or {}
         end
         hunt.party = previous.party
         hunt.righteousGlobe = previous.righteousGlobe
@@ -4668,7 +4667,7 @@ function hunt.recoveryState()
         pickupRequest = hunt.pickupRequest, containerWork = hunt.containerWork,
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
-        externalStrips = hunt.externalStrips,
+        strippedCorpses = hunt.strippedCorpses,
         clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
         treatingWithGroup = hunt.treatingWithGroup, finishedGroupRest = hunt.finishedGroupRest,
         treatReply = hunt.treatReply,
