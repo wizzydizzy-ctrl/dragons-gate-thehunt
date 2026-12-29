@@ -1740,8 +1740,9 @@ local function observeGroundPickup(line, prompt)
     if not pending and not (work and work.waiting) then return end
     local lower = line:lower()
     local inventoryFull = lower == "no room in your inventory for that object!"
-    if inventoryFull and (not pending or not pending.draining) and not hunt.gearInventoryFull then
+    if inventoryFull and (not pending or not pending.draining) then
         hunt.gearInventoryFull = true
+        hunt.lootInventoryCount = nil
         message("Inventory full. Checking for a more valuable pickup.")
     end
     local cleared = lower == "** command queue cleared."
@@ -1784,7 +1785,10 @@ local function observeGroundPickup(line, prompt)
     end
     if confirmed then
         hunt.pickupTried[pending.keyword] = nil
-        hunt.checkLoot = hunt.lootEnabled
+        -- Yard drops were already scanned after stripping. Keep walking the known list.
+        if not hunt.inMercenaryYard() or pending.keyword == "coin" or not pending.name or pending.interleaved then
+            hunt.checkLoot = hunt.lootEnabled
+        end
         if pending.name then
             hunt.lootMisses[pending.name] = nil
             if not pending.interleaved and #pending.name <= 120 and word:match("^[a-z][a-z0-9'-]+$")
@@ -1835,6 +1839,33 @@ local function protectedDrop(name, row)
         or name:match("%f[%a]mace%f[%A]") or name:match("%f[%a]spear%f[%A]")
 end
 
+function hunt.checkLootCapacity(now)
+    if hunt.lootInventoryCount ~= nil then return false end
+    hunt.lootSwap = { stage = "scan", countOnly = true, items = {},
+        deadline = now + settings.lootReplyTimeout }
+    sendLootCommand("inventory", "loot inventory")
+    return true
+end
+
+function hunt.observeLootCapacity(line)
+    local count = hunt.lootInventoryCount
+    if not count then return end
+    local lower = line:lower()
+    local gained = lower:match("^you pick up (.+)%.$") or lower:match("^you remove the (.+) from your .-backpack%.$")
+    local dropped = lower:match("^you drop (.+)%.$")
+    local lost = (dropped ~= "your bandages and have to start again" and dropped)
+        or lower:match("^you place (.+) within your .-backpack%.$")
+        or lower:match("^you throw (.-) which ")
+    if gained and groundLootKeyword(groundLootName(gained)) ~= "coin" then
+        count = count + 1
+    elseif lost then
+        count = math.max(0, count - 1)
+    else
+        return
+    end
+    hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
+end
+
 local function observeLootSwap(line, now)
     local swap = hunt.lootSwap
     if not swap or not swap.deadline then return end
@@ -1863,14 +1894,21 @@ local function observeLootSwap(line, now)
                 hunt.lootSwap = nil
                 return
             end
-            swap.stage, swap.deadline = "choose", nil
+            local count = swap.count or 0
+            hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
+            if hunt.gearInventoryFull and hunt.containerWork and hunt.containerWork.stage == "get" then
+                hunt.containerWork = nil
+            end
+            if swap.countOnly then hunt.lootSwap = nil else swap.stage, swap.deadline = "choose", nil end
             hunt.lootReadyAt = now + settings.lootReplyDelay
             return
         end
         local item = lower:match("^(.-)%s+%[[%d.]+%s+lbs?%]")
         if item then
             local name = groundLootName(item)
-            swap.items[#swap.items + 1] = { name = name, carried = swap.section == "carried" }
+            local quantity = tonumber(item:match("^(%d+)%s+")) or 1
+            swap.count = (swap.count or 0) + quantity
+            swap.items[#swap.items + 1] = { name = name, carried = swap.section == "carried" and quantity == 1 }
         end
     elseif swap.stage == "drop" then
         local dropped = lower:match("^you drop (.+)%.$")
@@ -1883,7 +1921,6 @@ local function observeLootSwap(line, now)
                 hunt.stop("Drop reply differed from the inventory report. Check your inventory before restarting.")
                 return
             end
-            hunt.gearInventoryFull = false
             hunt.pickupTried = {}
             hunt.collectDrops, hunt.needsLook = true, true
             hunt.lootReadyAt = now + settings.lootReplyDelay
@@ -2345,10 +2382,14 @@ do
             elseif lower == "items carried:" then pending.section = "carried"
             elseif lower:match("^your inventory totals ") and pending.section == "carried" then
                 work.inventory = pending.inventory or { carried = {} }
+                local count = pending.count or 0
+                hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
                 yardFinish(work)
             elseif pending.section then
                 local item, slot = gearReplacement.inventoryItem(lower)
                 if item then
+                    local amount = tonumber(item:match("^(%d+)%s+")) or 1
+                    pending.count = (pending.count or 0) + amount
                     local scan = pending.inventory or { carried = {} }
                     pending.inventory = scan
                     if pending.section == "carried" then
@@ -2510,6 +2551,25 @@ local function onOutput(line)
     line = line:match("^[%s%c]*(.-)[%s%c]*$")
     local now = getEpoch()
     hunt.gear:observe(line, now)
+    if not hunt.running then return end
+    local wasAtReserve = hunt.gearInventoryFull
+    if not hunt.grindTurning then hunt.observeLootCapacity(line) end
+    local practice = hunt.yardPractice
+    if practice and practice.inventory and not practice.pending then
+        local gained = line:match("^You pick up (.+)%.$")
+        local lost = line:match("^You drop (.+)%.$") or line:match("^You throw (.-) which ")
+        if gained and groundLootKeyword(groundLootName(gained)) ~= "coin" then
+            local name = gearReplacement.itemName(gained)
+            practice.inventory.carried[#practice.inventory.carried + 1] = name
+            if name:match("%f[%a]backpack$") then practice.inventory = nil end
+        elseif lost and lost ~= "your bandages and have to start again" then
+            local name = gearReplacement.itemName((lost:gsub("^your ", "")))
+            for index, item in ipairs(practice.inventory.carried) do
+                if item == name then table.remove(practice.inventory.carried, index); break end
+            end
+            if name:match("%f[%a]backpack$") then practice.inventory = nil end
+        end
+    end
     observeLootSwap(line, now)
     if not hunt.running then return end
     observeReadiedWeapon(line)
@@ -2563,21 +2623,16 @@ local function onOutput(line)
     local exits = line:match("^Obvious paths:%s*(.*)$") or line:match("^Obvious exits:%s*(.*)$")
     local prompt = line == ">" or line:match("^%[%d+%] %d+/%d+ hp, %d+/%d+ ftg >$")
     if not hunt.grindTurning then
-        if hunt.gearInventoryFull then
+        if wasAtReserve and hunt.lootInventoryCount and hunt.lootInventoryCount < 24 then
             local dropped = line:match("^You drop (.+)%.$")
             if dropped == "your bandages and have to start again" then dropped = nil end
             if dropped or line:match("^You place .+ within .+%.$") or line:match("^You give .+ to .+%.$")
                 or line:lower():match("%f[%a]the merchant hands you .+ for .+%.$") then
-                hunt.gearInventoryFull = false
-                hunt.lootSwap, hunt.swapTarget, hunt.swapTried = nil, nil, nil
-                hunt.pickupTried = {}
+                hunt.pickupTried, hunt.swapTried = {}, nil
                 if dropped then
                     hunt.lootMisses[groundLootName(dropped:gsub("^your%s+", ""))] = { exhausted = true }
                 end
-                if hunt.itemsEnabled then
-                    hunt.collectDrops, hunt.needsLook = true, true
-                    message("Inventory space freed. Item pickup resumed.")
-                end
+                if hunt.itemsEnabled then hunt.collectDrops, hunt.needsLook = true, true end
             end
         end
         observeGroundPickup(line, prompt)
@@ -2791,7 +2846,8 @@ local function onOutput(line)
         end
         refreshTarget()
         if hunt.lastAction == "strip" then releaseActionDelay() end
-    elseif line:match("^[%a%d].+ just %a+ in .+!$")
+    elseif (line:match("^[%a%d].+ just %a+ in .+!$")
+        and not line:match("^An? mercenary instructor just "))
         or line:match("^An? .+ enters, following .+%.$")
         or line:match("^An? .+ leaps from the shadows!")
         or (not hunt.target and hunt.roomClear and (line:match("^The .+ at you!$")
@@ -2890,6 +2946,7 @@ local function lootOrkContainer(now, beforeLook)
 
     local stage = work.stage
     local command
+    if stage == "get" and hunt.checkLootCapacity(now) then return true end
     if stage == "get" then command = "get " .. work.groundSelector
     elseif stage == "inventory" then command = "inventory"
     elseif stage == "coins" then command = "get coin from " .. work.selector
@@ -2900,7 +2957,7 @@ local function lootOrkContainer(now, beforeLook)
         hunt.discardedContainers[work.name] = true
     else command = stage .. " " .. work.selector end
     work.waiting = now + settings.lootReplyTimeout
-    issue(command, 0, "container loot", work.keyword)
+    sendLootCommand(command, "container loot", work.keyword)
     return true
 end
 
@@ -2943,12 +3000,11 @@ local function tryLootSwap(now, target)
         return false
     end
 
-    local cheapest
+    local candidates = {}
     for _, candidate in ipairs(swap.items) do
         local name = candidate.name
         local value = lootValues[name]
-        if candidate.carried and not protectedDrop(name, value) and value.cost < target.cost
-            and (not cheapest or value.cost < cheapest.cost) then
+        if candidate.carried and not protectedDrop(name, value) and value.cost < target.cost then
             local bestWord
             for word in name:gmatch("[a-z][a-z0-9'-]*") do
                 if #word >= 2 and not excludedLootWords[word] and (not bestWord or #word > #bestWord) then
@@ -2962,14 +3018,21 @@ local function tryLootSwap(now, target)
                     if unique then bestWord = word end
                 end
             end
-            if bestWord then cheapest = { name = name, word = bestWord, cost = value.cost } end
+            if bestWord then
+                local entry = { name = name, word = bestWord, cost = value.cost }
+                if not candidates[1] or entry.cost < candidates[1].cost then table.insert(candidates, 1, entry)
+                else candidates[#candidates + 1] = entry end
+            end
         end
     end
-    if not cheapest then
+    local needed = (swap.count or #swap.items) - 23
+    if needed <= 0 then hunt.lootSwap = nil; return false end
+    if #candidates < needed then
         hunt.lootSwap = nil
-        message("Inventory full. No cheaper eligible item to drop.")
+        message("Keeping one inventory slot free. No eligible trade-up.")
         return false
     end
+    local cheapest = candidates[1]
     swap.stage, swap.selected, swap.deadline = "drop", cheapest, now + settings.lootReplyTimeout
     message("Dropping " .. cheapest.name .. " (" .. cheapest.cost .. ") for " .. target.name .. " (" .. target.cost .. ").")
     sendLootCommand("drop " .. cheapest.word, "loot drop")
@@ -2984,8 +3047,11 @@ local function lootNext(now)
     local function pick(keyword, item, word)
         local queued = item or hunt.loot[keyword]
         if not queued then return false end
+        if keyword ~= "coin" then
+            if hunt.checkLootCapacity(now) then return true end
+            if hunt.gearInventoryFull then return false end
+        end
         removeQueuedPickup(keyword)
-        if keyword ~= "coin" and hunt.gearInventoryFull then return false end
         local name = type(queued) == "string" and queued or nil
         word = word or (name and chooseLootWord(name, keyword)) or (not name and keyword)
         if not word then return false end
@@ -3010,7 +3076,9 @@ local function lootNext(now)
         if pick(keyword) then return true end
     end
     while #hunt.lootOrder > 0 do
-        if pick(table.remove(hunt.lootOrder, 1)) then return true end
+        local keyword = hunt.lootOrder[1]
+        if pick(keyword) then return true end
+        if hunt.lootOrder[1] == keyword then table.remove(hunt.lootOrder, 1) end
     end
     if hunt.checkLoot then
         hunt.checkLoot = false
@@ -3863,6 +3931,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.pendingRecovery, hunt.recoveryHealth = nil, nil
     hunt.recoveryQueueReply, hunt.recoveryResetUsed = nil, false
     hunt.gearInventoryFull = previous and previous.gearInventoryFull or false
+    hunt.lootInventoryCount = nil
     hunt.swapTarget, hunt.swapTried = nil, nil
     hunt.fatigueWeaponAttempt, hunt.lyingDown = 0, false
     hunt.target, hunt.rangeCommand, hunt.lastRoundtime, hunt.mobList = nil, nil, nil, nil
@@ -3987,7 +4056,7 @@ local function huntLootStatus()
     return "Looting " .. (hunt.lootEnabled and "on." or "off.")
         .. "\nCoin pickup " .. (hunt.coinsEnabled and "on." or "off.")
         .. "\nItem pickup " .. (hunt.itemsEnabled
-            and (hunt.gearInventoryFull and "on (paused while inventory is full)." or "on.") or "off.")
+            and (hunt.gearInventoryFull and "on (one inventory slot reserved)." or "on.") or "off.")
 end
 
 -- Register new switches here to give them the same toggle and on/off commands.
@@ -4267,8 +4336,14 @@ local ok, err = pcall(function()
     addEvent("sysDataSendRequest", function(_, command)
         command = normalized(command)
         local verb = command:match("^%a+")
+        if not hunt.sendingLoot and (verb == "get" or verb == "take" or verb == "drop" or verb == "put"
+            or verb == "give" or verb == "throw" or verb == "shop" or verb == "ready"
+            or verb == "remove" or verb == "unready" or verb == "wear") then
+            if hunt.lootSwap and hunt.lootSwap.stage == "scan" then hunt.lootSwap = nil end
+            hunt.lootInventoryCount, hunt.gearInventoryFull = nil, false
+        end
         local practice = hunt.yardPractice
-        if practice and not practice.sending and
+        if practice and not practice.sending and not hunt.sendingLoot and
             (verb == "get" or verb == "take" or verb == "drop" or verb == "put"
                 or verb == "wear" or verb == "ready" or verb == "remove" or verb == "unready") then
             if practice.pending and practice.pending.kind ~= "focus" and practice.pending.kind ~= "skill" then
