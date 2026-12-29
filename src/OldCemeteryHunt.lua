@@ -31,7 +31,7 @@
 -- Grave robbers are living and use the selected attack style.
 -- Skip collared pets and any target whose command keyword could select a pet.
 -- In empty rooms, clerics use Heal until HP is over 90%.
--- Cleric self-Vigor starts below 20% fatigue and stops within 18 fatigue of maximum.
+-- TheHunt recovers below 20 fatigue in a clear room or below 5 during combat.
 -- Dragons only cast Dragon Vigor below 50% fatigue, including in empty rooms.
 -- After looting a clear room, Dragons treat to 80% HP before casting Vigor.
 -- Below 33% HP, sit and use Lay Hands until over 80% HP.
@@ -40,7 +40,6 @@
 -- In group mode, Heart Clerics check groupmates every 8 seconds in combat and when the room clears.
 -- Follow-up checks in quiet rooms wait 20 seconds, including after moving to another empty room.
 -- Heal pale or worse groupmates, and use Vigor for fatigued, haggard, or exhausted groupmates.
--- Below 10% fatigue, switch to weapon mode. Ready a mace or spear if needed.
 -- Above 90%, restore the previous style. Remove the weapon for claws.
 -- Follow a fleeing target before routine health recovery if no other mobs remain.
 -- Clerics may use healing and vigor magic. Dragons may use Dragon Vigor.
@@ -127,15 +126,13 @@ for _, field in ipairs({ "coinsEnabled", "itemsEnabled" }) do
 end
 
 local settings = {
-    dragonVigorBelow = 0.50,
     sitBelow = 0.33,
     resumeAt = 0.80,
     emptyRoomGoal = 0.85,
     retreatAtHP = 50,
     fightWhileRecoveringAbove = 0.50,
-    criticalFatigue = 0.10,
-    soloWalkFatigue = 0.25,
-    clawFatigueMinimum = 5,
+    clearRoomFatigue = 20,
+    combatFatigue = 5,
     restoreStyleAbove = 0.90,
     spellRetry = 12,      -- Minimum seconds between attempts of the same spell
     reserveWeaves = 10,
@@ -1265,7 +1262,6 @@ local function onRoomChange()
     end
     hunt.room = id
     hunt.roomTitle = nil
-    hunt.walkFatigueRecovery = false
     if hunt.lowHealthRetreat then hunt.lowHealthRetreat.noExitNotice = nil end
     hunt.inScope, hunt.readingRoom = false, false
     hunt.finishedGroupRest = false
@@ -1290,6 +1286,11 @@ end
 local function onRoomTitle(title)
     if hunt.lookDeadline then releaseActionDelay() end
     onRoomChange()
+    local movement = hunt.pendingDirection
+    if movement and movement.checkRoom and hunt.room and movement.room == hunt.room
+        and hunt.roomTitle == title then
+        movement.sameRoomView = true
+    end
     if hunt.roomTitle and hunt.roomTitle ~= title then resetRoomActions() end
     hunt.roomTitle = title
     if hunt.yardPractice and not hunt.inMercenaryYard() then
@@ -3530,7 +3531,7 @@ end
 local ensureRighteousGlobe
 
 local function move(direction, kind)
-    hunt.pendingDirection, hunt.exits = { direction = direction, room = hunt.room }, {}
+    hunt.pendingDirection, hunt.exits = { direction = direction, room = hunt.room, checkRoom = true }, {}
     hunt.roomClear = false
     issue(direction, 2, kind)
 end
@@ -3542,8 +3543,7 @@ local function chaseNext()
     if not pursuit or pursuit.departed or pursuit.origin ~= hunt.room or not hunt.roomClear then return end
 
     for _, direction in ipairs(hunt.exits) do
-        if direction == pursuit.direction then
-            if hunt.recoverFatigueBeforeMoving(party) then return true end
+        if direction == pursuit.direction and not (hunt.loopExits[hunt.room] or {})[direction] then
             if sitting == true or hunt.lyingDown then
                 issue("stand", 2, "stand")
                 return true
@@ -3563,7 +3563,6 @@ local function walkNext(occupied)
     local party = currentParty()
     if (party and party.leader) or seatedGroupmate() then return end
     local function walk(direction, prepareGlobe)
-        if not occupied and hunt.recoverFatigueBeforeMoving(party) then return end
         if sitting == true or hunt.lyingDown then
             if not occupied then issue("stand", 2, "stand") end
         elseif occupied or not prepareGlobe or not ensureRighteousGlobe() then
@@ -3572,7 +3571,7 @@ local function walkNext(occupied)
     end
     if hunt.inMercenaryYard() and hunt.room and hunt.room >= 10811 and hunt.room <= 10820 then
         local direction = hunt.yardWalkDirection()
-        if direction then
+        if direction and not (hunt.loopExits[hunt.room] or {})[direction] then
             walk(direction, false)
         elseif hunt.yardBlockedExits then
             hunt.yardBlockedExits = nil
@@ -3582,8 +3581,11 @@ local function walkNext(occupied)
     end
     local choices = {}
     local back, fallback = opposites[hunt.lastDirection], nil
+    local loops = hunt.loopExits[hunt.room] or {}
     for _, direction in ipairs(hunt.exits) do
-        if direction == back then fallback = direction else choices[#choices + 1] = direction end
+        if not loops[direction] then
+            if direction == back then fallback = direction else choices[#choices + 1] = direction end
+        end
     end
     local direction = #choices > 0 and choices[math.random(#choices)] or fallback
     if direction then walk(direction, true) end
@@ -3601,7 +3603,7 @@ local function backOutOfCrowd()
     local back = opposites[hunt.lastDirection]
     local escape
     for _, direction in ipairs(hunt.exits) do
-        if not hunt.escapeTried[direction] then
+        if not hunt.escapeTried[direction] and not (hunt.loopExits[hunt.room] or {})[direction] then
             escape = escape or direction
             if direction == back then escape = direction; break end
         end
@@ -3900,19 +3902,17 @@ function hunt.recoverFatigue(name, fatigue, canCast, now, repeatUntilRecovered)
     return true
 end
 
-function hunt.recoverFatigueBeforeMoving(party)
-    if hunt.grindTurning or not hunt.roomClear or (party and (party.leader or next(party.followers))) then return false end
-    local data, name = vitals()
-    local fatigue, maximum = tonumber(data.fatigue), tonumber(data.fatigue_max)
-    if not fatigue or not maximum or maximum <= 0 then return false end
-
-    local energy = fatigue / maximum
-    if not hunt.walkFatigueRecovery then
-        if energy >= settings.soloWalkFatigue then return false end
-        hunt.walkFatigueRecovery = true
-        message("Fatigue below 25%. Recovering before moving.")
+function hunt.recoverClearRoomFatigue(name, fatigue, fatigueMax, canCast, now)
+    if not fatigue or not fatigueMax or fatigueMax <= 0
+        or fatigue >= math.min(settings.clearRoomFatigue, fatigueMax) then
+        hunt.clearFatigueNotice = nil
+        return false
     end
-    hunt.recoverFatigue(name, fatigue, data.weapon_readied == false, getEpoch(), true)
+    if not hunt.clearFatigueNotice then
+        message(("Recovering to %d fatigue before moving."):format(math.min(settings.clearRoomFatigue, fatigueMax)))
+        hunt.clearFatigueNotice = true
+    end
+    hunt.recoverFatigue(name, fatigue, canCast, now, true)
     return true
 end
 
@@ -4144,7 +4144,7 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
     local fromRoom = retreat.routes[roomKey] or {}
     retreat.routes[roomKey] = fromRoom
     for _, direction in ipairs(hunt.exits) do
-        if not hunt.escapeTried[direction] then
+        if not hunt.escapeTried[direction] and not (hunt.loopExits[hunt.room] or {})[direction] then
             local passes = fromRoom[direction] or 0
             local score = passes * 2 + (direction == back and 1 or 0)
             if not fewest or score < fewest then best, fewest = direction, score end
@@ -4153,7 +4153,7 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
     if best then
         fromRoom[best] = (fromRoom[best] or 0) + 1
         move(best, "escape")
-    elseif #hunt.exits > 0 then
+    elseif next(hunt.escapeTried) then
         -- A mercenary can block the same exit on one attempt and let you pass on the next.
         hunt.escapeTried = {}
         hunt.readyAt = now + 0.5
@@ -4254,7 +4254,7 @@ local function attackNext(readied, fatigue, now)
     if not verb then return end
     if verb == "claw" then
         if not fatigue then return end
-        if fatigue < settings.clawFatigueMinimum then
+        if fatigue < settings.combatFatigue then
             hunt.recoverFatigue(hunt.character, fatigue, readied == false, now, true)
             return
         end
@@ -4284,7 +4284,7 @@ local function tick()
     end
 
     local cleric = hunt.canTurn
-    if cleric then
+    if hunt.grindTurning and cleric then
         hunt.clericVigorActive = combatProfiles.clericVigorActive(fatigue, fatigueMax, hunt.clericVigorActive)
     end
 
@@ -4310,11 +4310,8 @@ local function tick()
         hunt.prayer = nil
     end
     local energy = fatigue and fatigueMax and fatigueMax > 0 and fatigue / fatigueMax
-    local lowFatigue = energy and energy < settings.criticalFatigue
-    if energy and energy > settings.soloWalkFatigue then
-        hunt.walkFatigueRecovery = false
-    end
-    if energy and not lowFatigue then
+    local lowFatigue = fatigue and fatigue < settings.combatFatigue
+    if fatigue and fatigue >= settings.combatFatigue then
         hunt.strengthenSucceeded = false
     end
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
@@ -4339,6 +4336,15 @@ local function tick()
         return
     end
     if hunt.lootSwap and hunt.lootSwap.stage == "choose" and hunt.readingRoom then return end
+    local movement = hunt.pendingDirection
+    if movement and movement.sameRoomView and not hunt.readingRoom and hunt.room == movement.room then
+        local loops = hunt.loopExits[hunt.room] or {}
+        loops[movement.direction] = true
+        hunt.loopExits[hunt.room] = loops
+        hunt.pendingDirection = nil
+        if hunt.lastAction == "chase" then hunt.pursuit = nil end
+        message("Skipping " .. movement.direction .. ". It led back to the same room.")
+    end
     if hunt.lastAction == "escape" and hunt.pendingDirection then rejectCrowdExit() end
     if hunt.pendingDirection and hunt.lastAction == "walk" and hunt.inMercenaryYard() then
         hunt.rejectYardWalk(now)
@@ -4419,7 +4425,6 @@ local function tick()
     if not withGroup and hunt.diagnosisRoster then hunt.diagnosisRoster, hunt.diagnosisJoinPending = nil, {} end
     local party = currentParty()
     local following = party and party.leader ~= nil
-    local grouped = party and (following or next(party.followers) ~= nil)
     local overMonsterLimit = not hunt.grindTurning and not following and hunt.monLimitEnabled
         and not occupied and hunt.inScope and not hunt.readingRoom and not hunt.needsLook
         and hunt.livingMobCount > hunt.monLimit
@@ -4479,12 +4484,12 @@ local function tick()
         and (hunt.recovering or health < sitBelow)
     local healingUrgently = useLayHands and (hunt.recovering or ((grindTurning or hunt.target) and health < sitBelow))
 
-    local clawNeedsFatigue = hunt.target and fatigue and fatigue < settings.clawFatigueMinimum
-        and effectiveStyle(selectedStyle(), data.weapon_readied) == "claws"
     if not grindTurning and hunt.inScope and not healingUrgently then
-        if hunt.prayer then return end
-        if lowFatigue and not clawNeedsFatigue
-            and hunt.recoverFatigue(name, fatigue, canCast, now) then return end
+        if hunt.prayer or (hunt.psiVigorReply and now < hunt.psiVigorReply) then return end
+        if lowFatigue and hunt.target and not hunt.roomClear and not hunt.needsLook then
+            hunt.recoverFatigue(name, fatigue, canCast, now, true)
+            return
+        end
     end
 
     if hunt.diagnosis and now >= hunt.diagnosis.deadline then hunt.diagnosis = nil end
@@ -4517,14 +4522,8 @@ local function tick()
     end
 
     if canLoot and lootNext(now) then return end
-    if not grindTurning and grouped and energy then
-        if hunt.roomClear and energy < 0.20 and not hunt.groupFatigueNote then
-            hunt.groupFatigueNote = true
-            message(("Fatigue is %d/%d. Consider a group recovery break."):format(fatigue, fatigueMax))
-        elseif energy >= 0.25 then
-            hunt.groupFatigueNote = nil
-        end
-    end
+    if not grindTurning and hunt.roomClear
+        and hunt.recoverClearRoomFatigue(name, fatigue, fatigueMax, canCast, now) then return end
     if restWithGroup(name, hp, hpMax, fatigue) then return end
     local groupHealer = not grindTurning and profile.groupHealer and cleric and withGroup
     if hunt.roomClear and health > settings.emptyRoomGoal then hunt.finishEmergencyHealUp = false end
@@ -4601,19 +4600,13 @@ local function tick()
         return
     end
 
-    local needsVigor = energy and ((cleric and hunt.clericVigorActive)
-        or (not cleric and isDragon and energy < settings.dragonVigorBelow))
-    if canCast and needsVigor
-        and (not (grindTurning or isDragon) or now >= hunt.nextVigor) then
+    if grindTurning and cleric and canCast and hunt.clericVigorActive and now >= hunt.nextVigor then
         local spell, waiting = recoverySpell(nameKey, profile.vigor, "vigor", now)
         if waiting then return end
         if spell then
-            if now >= hunt.nextVigor then
-                hunt.nextVigor = now + settings.spellRetry
-                invokeSpell(spell, name, "vigor")
-                return
-            end
-            if not grindTurning then return end
+            hunt.nextVigor = now + settings.spellRetry
+            invokeSpell(spell, name, "vigor")
+            return
         end
     end
     if (not lowFatigue or grindTurning) and hunt.stepYardPractice(data, now) then return end
@@ -4698,7 +4691,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.grindTurning = grindTurning == true
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
-    hunt.walkFatigueRecovery = previous and previous.room == hunt.room and previous.walkFatigueRecovery or false
+    hunt.loopExits = previous and previous.loopExits or {}
     hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
     hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
     hunt.crowdEscape, hunt.escapeTried = nil, {}
@@ -4743,7 +4736,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.prayer = previous and previous.prayer or nil
     hunt.nextStrengthen = previous and previous.nextStrengthen or 0
     hunt.strengthenSucceeded = previous and previous.strengthenSucceeded or false
-    hunt.nextStrengthenReligion, hunt.groupFatigueNote = nil, nil
+    hunt.nextStrengthenReligion, hunt.clearFatigueNotice = nil, nil
     hunt.groupSpellRetry = { heal = {}, vigor = {} }
     hunt.nextTacticalCheck, hunt.nextSkillCheck, hunt.nextCorridorCheck, hunt.nextReligionCheck = 0, 0, 0, 0
     hunt.nextDragonCheck = 0
@@ -4792,7 +4785,7 @@ function hunt.recoveryState()
         room = hunt.room, allMobs = hunt.allMobs, grindTurning = hunt.grindTurning,
         readyAt = math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt),
         walk = hunt.walk, lastDirection = hunt.lastDirection, shareAll = hunt.shareAll,
-        walkFatigueRecovery = hunt.walkFatigueRecovery,
+        loopExits = hunt.loopExits,
         lowHealthRetreat = hunt.lowHealthRetreat,
         finishEmergencyHealUp = hunt.finishEmergencyHealUp,
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
@@ -5284,7 +5277,10 @@ local ok, err = pcall(function()
         end
         local direction = shortDirections[command] or command
         if hunt.running and opposites[direction] then
-            hunt.pendingDirection = { direction = direction, room = hunt.room }
+            local movement = hunt.pendingDirection
+            if not (movement and movement.checkRoom and movement.direction == direction and movement.room == hunt.room) then
+                hunt.pendingDirection = { direction = direction, room = hunt.room }
+            end
         elseif command == "info runespells" then
             hunt.recognizedCorridors, hunt.corridorReport = nil, nil
         end
