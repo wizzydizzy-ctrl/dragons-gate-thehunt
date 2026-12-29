@@ -1255,9 +1255,6 @@ local function onRoomChange()
     end
     hunt.room = id
     if hunt.lowHealthRetreat then hunt.lowHealthRetreat.noExitNotice = nil end
-    if hunt.yardPractice then
-        hunt.yardPractice.inventory, hunt.yardPractice.removedHeld = nil, nil
-    end
     hunt.inScope, hunt.readingRoom = false, false
     hunt.finishedGroupRest = false
     hunt.otherPlayers, hunt.sawOtherPlayer = false, false
@@ -1273,6 +1270,9 @@ local function onRoomTitle(title)
     onRoomChange()
     if hunt.roomTitle ~= title then resetRoomActions() end
     hunt.roomTitle = title
+    if hunt.yardPractice and not hunt.inMercenaryYard() then
+        hunt.yardPractice.inventory, hunt.yardPractice.removedHeld = nil, nil
+    end
     hunt.inScope = hunt.lowHealthRetreat ~= nil
         or (hunt.allMobs and (not nestRestricted() or nestExits[hunt.room] ~= nil))
         or (not hunt.allMobs and title:lower():gsub("%.$", "") == "old cemetery")
@@ -1899,6 +1899,11 @@ local function observeLootSwap(line, now)
             end
             local count = swap.count or 0
             hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
+            if hunt.inMercenaryYard() and swap.yardInventory then
+                hunt.yardPractice = hunt.yardPractice or { skills = {} }
+                hunt.yardPractice.inventory = swap.yardInventory
+                hunt.yardPractice.removedHeld = nil
+            end
             if hunt.gearInventoryFull and hunt.containerWork and hunt.containerWork.stage == "get" then
                 hunt.containerWork = nil
             end
@@ -1906,12 +1911,16 @@ local function observeLootSwap(line, now)
             hunt.lootReadyAt = now + settings.lootReplyDelay
             return
         end
-        local item = lower:match("^(.-)%s+%[[%d.]+%s+lbs?%]")
+        local item, slot = gearReplacement.inventoryItem(lower)
         if item then
             local name = groundLootName(item)
             local quantity = tonumber(item:match("^(%d+)%s+")) or 1
             swap.count = (swap.count or 0) + quantity
             swap.items[#swap.items + 1] = { name = name, carried = swap.section == "carried" and quantity == 1 }
+            if hunt.inMercenaryYard() then
+                swap.yardInventory = swap.yardInventory or { carried = {} }
+                hunt.recordYardInventoryItem(swap.yardInventory, swap.section, item, slot)
+            end
         end
     elseif swap.stage == "drop" then
         local dropped = lower:match("^you drop (.+)%.$")
@@ -2133,7 +2142,10 @@ end
 
 local function handleDeath(line)
     local dropped = line == "With a crash, everything it was carrying falls to the ground before you."
-    if not dropped and not (line:match("^The .+ falls apart%.$") or line:match("^But the .+ is dead!$")
+    local noviceDeath = hunt.inMercenaryYard() and (
+        line:match("^The .-novice mercenary staggers backward, .- before collapsing into the bloodstained sand%.$")
+        or line:match("^The .-novice mercenary makes one final, desperate attempt .- crumpling to the ground, training brought to a sudden end%.$"))
+    if not dropped and not noviceDeath and not (line:match("^The .+ falls apart%.$") or line:match("^But the .+ is dead!$")
         or line:match("^The .+ just died%.$")
         or line:match("^The .+ clatters into a pile of lifeless bones%.$")
         or line:match("^The .+ writhes in great agony and is turned to dust!$")
@@ -2280,6 +2292,20 @@ do
         return name:find("%f[%a]" .. word .. "%f[%A]") ~= nil
     end
 
+    function hunt.recordYardInventoryItem(scan, section, item, slot)
+        if section == "carried" then
+            scan.carried[#scan.carried + 1] = item
+            if yardHasWord(item, "backpack") then
+                scan.packs = (scan.packs or 0) + 1
+                scan.closed = item:match("^closed ") ~= nil
+            end
+        elseif slot:match("%(right hand%)") or slot:match("%(both hands%)") then
+            scan.held = item
+        elseif slot:match("%(left hand%)") and not yardHasWord(item, "lantern") then
+            scan.leftHand = item
+        end
+    end
+
     local function yardWeaponSelector(items, expected, word)
         local count, match = 0, nil
         for _, name in ipairs(items) do
@@ -2395,17 +2421,7 @@ do
                     pending.count = (pending.count or 0) + amount
                     local scan = pending.inventory or { carried = {} }
                     pending.inventory = scan
-                    if pending.section == "carried" then
-                        scan.carried[#scan.carried+1] = item
-                        if yardHasWord(item, "backpack") then
-                            scan.packs = (scan.packs or 0) + 1
-                            scan.closed = item:match("^closed ") ~= nil
-                        end
-                    elseif slot:match("%(right hand%)") or slot:match("%(both hands%)") then
-                        scan.held = item
-                    elseif slot:match("%(left hand%)") and not yardHasWord(item, "lantern") then
-                        scan.leftHand = item
-                    end
+                    hunt.recordYardInventoryItem(scan, pending.section, item, slot)
                 end
             end
         elseif kind == "focus" then
@@ -4434,7 +4450,9 @@ local ok, err = pcall(function()
         local practice = hunt.yardPractice
         if practice and not practice.sending and not hunt.sendingLoot and
             (verb == "get" or verb == "take" or verb == "drop" or verb == "put"
-                or verb == "wear" or verb == "ready" or verb == "remove" or verb == "unready") then
+                or verb == "wear" or verb == "ready" or verb == "remove" or verb == "unready"
+                or verb == "give" or verb == "throw" or verb == "shop" or verb == "open"
+                or verb == "close" or verb == "break") then
             if practice.pending and practice.pending.kind ~= "focus" and practice.pending.kind ~= "skill" then
                 hunt.stop("Another inventory command interrupted weapon rotation.")
                 return
