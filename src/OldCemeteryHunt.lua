@@ -133,6 +133,7 @@ local settings = {
     fightWhileRecoveringAbove = 0.50,
     criticalFatigue = 0.10,
     soloWalkFatigue = 0.25,
+    clawFatigueMinimum = 5,
     restoreStyleAbove = 0.90,
     spellRetry = 12,      -- Minimum seconds between attempts of the same spell
     reserveWeaves = 10,
@@ -3810,8 +3811,8 @@ local function recoverySpell(name, preferred, kind, now)
     return preferredSpell or best
 end
 
-function hunt.prayStrengthen(name, fatigue, now, beforeMoving)
-    if hunt.prayer or (hunt.strengthenSucceeded and not beforeMoving)
+function hunt.prayStrengthen(name, fatigue, now, repeatUntilRecovered)
+    if hunt.prayer or (hunt.strengthenSucceeded and not repeatUntilRecovered)
         or now < (hunt.nextStrengthen or 0) then return false end
     local nameKey = normalized(name)
     local state = characterHud(nameKey)
@@ -3829,7 +3830,7 @@ function hunt.prayStrengthen(name, fatigue, now, beforeMoving)
         return true
     end
     if deity == "none" or not deity:match("^[a-z][a-z '%-]*$") then return false end
-    hunt.prayer = { deity = deity, fatigue = fatigue, deadline = now + 8, beforeMoving = beforeMoving }
+    hunt.prayer = { deity = deity, fatigue = fatigue, deadline = now + 8, repeatUntilRecovered = repeatUntilRecovered }
     hunt.nextStrengthen = now + 8
     issue("pray " .. deity .. " strengthen me", 7.25, "strengthen")
     return true
@@ -3886,7 +3887,7 @@ function hunt.observeStrengthen(line, now)
         if hunt.lastAction == "strengthen" then releaseActionDelay(0.25) end
     elseif reply and normalized(reply:match("^You see a fog cover the head of (.-)%.$")) == key then
         hunt.strengthenSucceeded = true
-        if prayer.beforeMoving then
+        if prayer.repeatUntilRecovered or prayer.beforeMoving then
             prayer.answeredAt = now
             prayer.confirmed = true
         else
@@ -4161,7 +4162,7 @@ local function needsTurn(fatigue)
         and (hunt.immobilizedTarget ~= hunt.targetIdentity or (hunt.grindTurning and not hunt.grindAttackEnabled))
 end
 
-local function attackNext(readied, fatigue)
+local function attackNext(readied, fatigue, now)
     if needsTurn(fatigue) then
         if ensureRighteousGlobe() then return end
         hunt.pendingTurn = hunt.targetIdentity
@@ -4184,6 +4185,14 @@ local function attackNext(readied, fatigue)
     end
     local verb = attackVerbs[style]
     if not verb then return end
+    if verb == "claw" then
+        if not fatigue then return end
+        if fatigue < settings.clawFatigueMinimum then
+            hunt.prayStrengthen(hunt.character, fatigue, now, true)
+            return
+        end
+        if hunt.prayer then return end
+    end
 
     -- Match the player profile's missile setup while keeping both sends paced.
     if verb == "fire" and hunt.lastAction ~= "nock" then
@@ -4228,7 +4237,7 @@ local function tick()
     if nestRestricted() and not nestExits[hunt.room] and not hunt.lowHealthRetreat then return end
     local now = getEpoch()
     local prayer = hunt.prayer
-    if prayer and (prayer.confirmed or (not prayer.beforeMoving and prayer.answeredAt))
+    if prayer and (prayer.confirmed or (not (prayer.repeatUntilRecovered or prayer.beforeMoving) and prayer.answeredAt))
         and fatigue and fatigue > prayer.fatigue then
         hunt.prayer, hunt.strengthenSucceeded = nil, true
     elseif prayer and now >= prayer.deadline then
@@ -4394,9 +4403,12 @@ local function tick()
         and (hunt.recovering or health < sitBelow)
     local healingUrgently = useLayHands and (hunt.recovering or ((grindTurning or hunt.target) and health < sitBelow))
 
+    local clawNeedsFatigue = hunt.target and fatigue and fatigue < settings.clawFatigueMinimum
+        and effectiveStyle(selectedStyle(), data.weapon_readied) == "claws"
     if not grindTurning and hunt.inScope and not healingUrgently then
         if hunt.prayer then return end
-        if lowFatigue and recoverCriticalFatigue(name, profile, currentClass(name), canCast, fatigue, now) then return end
+        if lowFatigue and not clawNeedsFatigue
+            and recoverCriticalFatigue(name, profile, currentClass(name), canCast, fatigue, now) then return end
     end
 
     if hunt.diagnosis and now >= hunt.diagnosis.deadline then hunt.diagnosis = nil end
@@ -4543,7 +4555,7 @@ local function tick()
 
     if recovery and recovery.identity == hunt.targetIdentity and (recovery.tried == "retry" or recovery.tried == "both") then
         hunt.rankRecovery = nil
-        attackNext(data.weapon_readied, fatigue)
+        attackNext(data.weapon_readied, fatigue, now)
     elseif recovery and recovery.identity == hunt.targetIdentity and recovery.pending == "tac" then
         recovery.tried, recovery.pending, recovery.tacDeadline = "tac", nil, now + settings.tacticalReplyTimeout
         issue("tac", settings.rankReplyDelay, "tactical", hunt.targetIdentity)
@@ -4564,7 +4576,7 @@ local function tick()
         hunt.rangeCommand = nil
         issue(command, 2, "range", hunt.targetIdentity)
     else
-        attackNext(data.weapon_readied, fatigue)
+        attackNext(data.weapon_readied, fatigue, now)
     end
 end
 

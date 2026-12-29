@@ -51,6 +51,7 @@ thehunt rollback
 - Fighters defend when monsters advance on or attack a confirmed groupmate. If several need help, TheHunt uses known HP or a brief diagnosis to prioritize the weakest.
 - While following a group leader, TheHunt keeps fighting in crowded rooms. If your own HP falls below 33%, the emergency retreat still applies.
 - Below 10% fatigue, TheHunt pauses automatic equipment changes and recovers fatigue with an eligible Vigor spell or a Strengthen prayer to your deity. This works solo and in a group. A clear room below 20% fatigue gets a group recovery notice.
+- Claw attacks require at least 5 fatigue, leaving a point in reserve after a four-point double claw. Below 5, TheHunt prays for Strengthen when it would otherwise claw.
 - Before walking or pursuing a fleeing mob from a clear room while solo, TheHunt starts praying for Strengthen below 25% fatigue and waits until fatigue is above 25%. Strengthen uses deity favor.
 - In the Beast's Nest, TheHunt recognizes snarling beast deaths and skips corpses another player already stripped, even when they stay in the room.
 
