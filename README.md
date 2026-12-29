@@ -50,7 +50,7 @@ thehunt rollback
 - A grouped Heart Cleric checks sooner when a teammate joins or takes a heavy hit. Checks are spaced out when the group is stable, and a check still runs when the fight ends.
 - Fighters defend when monsters advance on or attack a confirmed groupmate. If several need help, TheHunt uses known HP or a brief diagnosis to prioritize the weakest.
 - While following a group leader, TheHunt keeps fighting in crowded rooms. If your own HP falls below 33%, the emergency retreat still applies.
-- In a group below 10% fatigue, TheHunt prefers an eligible Vigor spell. Otherwise it prays to your deity for Strengthen. It keeps your current weapon and attack style. A clear room below 20% fatigue gets a recovery notice.
+- Below 10% fatigue, TheHunt pauses automatic equipment changes and recovers fatigue with an eligible Vigor spell or a Strengthen prayer to your deity. This works solo and in a group. A clear room below 20% fatigue gets a group recovery notice.
 - In the Beast's Nest, TheHunt recognizes snarling beast deaths and skips corpses another player already stripped, even when they stay in the room.
 
 Common switches include `thehunt turn`, `thehunt walking`, `thehunt nest`, `thehunt group`, `thehunt share`, `thehunt loot coins`, `thehunt loot items`, and `thehunt strip`. Run a switch by itself to toggle it or add `on` or `off`. Use `thehunt targets undead|living|both` to set which targets to engage.

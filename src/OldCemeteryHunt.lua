@@ -130,7 +130,7 @@ local settings = {
     resumeAt = 0.80,
     emptyRoomGoal = 0.85,
     retreatBelow = 0.33,
-    weaponBelow = 0.10,
+    criticalFatigue = 0.10,
     restoreStyleAbove = 0.90,
     spellRetry = 12,      -- Minimum seconds between attempts of the same spell
     reserveWeaves = 10,
@@ -471,7 +471,6 @@ local consumableLoot = {
     ["yellowed fungus"] = true,
     ["yellowed yellowed fungus"] = true,
 }
-local fatigueWeapons = { "mace", "spear" }
 local priorityLoot = {}
 for _, keyword in ipairs(pickupOrder) do priorityLoot[keyword] = true end
 local serverTimedActions = {
@@ -542,7 +541,7 @@ function hunt.setWset(mode, subtype)
     if mode == "status" then message(wsetStatus()); return end
     if mode ~= "auto" and mode ~= "spells" and not attackVerbs[mode] then return end
 
-    hunt.fatigueFallback, hunt.fatigueWeaponAttempt = nil, 0
+    hunt.fatigueFallback = nil
     hunt.wsetMode = mode
     hunt.wsetWeaponType = mode == "weapon" and type(subtype) == "string" and subtype:lower() or nil
     syncWset()
@@ -3236,11 +3235,7 @@ local function onOutput(line)
         end
     elseif line:match("^You pick up ") then
         local picked = line:match("^You pick up (.+)%.$")
-        if picked then
-            local noun = picked:match(" (%a+)$")
-            if noun == "mace" or noun == "spear" then hunt.fatigueWeaponAttempt = 0 end
-            if not hunt.grindTurning then removeGroundItem(picked) end
-        end
+        if picked and not hunt.grindTurning then removeGroundItem(picked) end
     elseif line:match("^The .+ turns to dust%.$") then
         if hunt.grindTurning then
             local attempt = hunt.grindStrip
@@ -3805,9 +3800,7 @@ local function recoverySpell(name, preferred, kind, now)
     return preferredSpell or best
 end
 
-function hunt.groupFatigueNext(name, profile, class, canCast, fatigue, energy, now)
-    if not energy then return false end
-    if energy >= settings.weaponBelow then hunt.strengthenSucceeded = false; return false end
+local function recoverCriticalFatigue(name, profile, class, canCast, fatigue, now)
     local _, race = characterIdentity(normalized(name), characterHud(normalized(name)))
     local magical = profile.vigor or class == "cleric" or class == "runemage" or class == "bard"
         or class == "forester" or race == "dragon"
@@ -4061,9 +4054,8 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied)
     return true
 end
 
-local function switchWeaponWhenTired(energy, readied)
-    local low = energy and energy < settings.weaponBelow
-    local attempt = hunt.fatigueWeaponAttempt
+-- Finish restoring the selected style if an older version switched it before updating.
+local function restoreFatigueStyle(energy, readied)
     local fallback = hunt.fatigueFallback
     if fallback and (fallback.removing or (energy and energy > settings.restoreStyleAbove)) then
         if not fallback.unarmed or readied == false then
@@ -4082,38 +4074,6 @@ local function switchWeaponWhenTired(energy, readied)
             fallback.removing, fallback.removeFailed = false, true
             message("Could not confirm the weapon was removed. Keeping weapon mode.")
         end
-        return false
-    end
-    if readied == true then
-        hunt.fatigueWeaponAttempt = 0
-        local mode = selectedStyle()
-        if (low or (attempt > 0 and attempt <= #fatigueWeapons)) and mode ~= "weapon" then
-            if mode == "auto" then mode = attempt > 0 and "claws" or "auto" end
-            hunt.setWset("weapon")
-            hunt.fatigueFallback = { mode = mode, unarmed = mode == "claws" or mode == "spells" }
-        end
-        return false
-    end
-    if not low then
-        hunt.fatigueWeaponAttempt = 0
-        return false
-    end
-    if readied ~= false then return false end
-
-    attempt = attempt + 1
-    local keyword = fatigueWeapons[attempt]
-    if keyword then
-        if sitting == true or hunt.lyingDown then
-            issue("stand", 2, "stand")
-        else
-            hunt.fatigueWeaponAttempt = attempt
-            issue("ready " .. keyword, 3.5, "ready weapon")
-        end
-        return true
-    end
-    if attempt == #fatigueWeapons + 1 then
-        hunt.fatigueWeaponAttempt = attempt
-        message("Could not ready a mace or spear. Keeping the current attack style.")
     end
     return false
 end
@@ -4224,7 +4184,9 @@ local function tick()
     elseif prayer and now >= prayer.deadline then
         hunt.prayer = nil
     end
-    if fatigue and fatigueMax and fatigueMax > 0 and fatigue >= fatigueMax * settings.weaponBelow then
+    local energy = fatigue and fatigueMax and fatigueMax > 0 and fatigue / fatigueMax
+    local lowFatigue = energy and energy < settings.criticalFatigue
+    if energy and not lowFatigue then
         hunt.strengthenSucceeded = false
     end
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
@@ -4367,7 +4329,6 @@ local function tick()
         return
     end
     local health = hp / hpMax
-    local energy = fatigue and fatigueMax and fatigueMax > 0 and fatigue / fatigueMax
     local canCast = data.weapon_readied == false
     local nameKey = normalized(name)
     local profile = characterProfile(nameKey)
@@ -4380,13 +4341,13 @@ local function tick()
         and (hunt.recovering or health < sitBelow)
     local healingUrgently = useLayHands and (hunt.recovering or ((grindTurning or hunt.target) and health < sitBelow))
 
-    if not grindTurning and grouped and energy and hunt.inScope and not healingUrgently then
-        if hunt.groupFatigueNext(name, profile, currentClass(name), canCast, fatigue, energy, now) then return end
+    if not grindTurning and hunt.inScope and not healingUrgently then
         if hunt.prayer then return end
+        if lowFatigue and recoverCriticalFatigue(name, profile, currentClass(name), canCast, fatigue, now) then return end
     end
 
     if hunt.diagnosis and now >= hunt.diagnosis.deadline then hunt.diagnosis = nil end
-    if hunt.inScope and not healingUrgently and not hunt.containerWork and not hunt.diagnosis
+    if hunt.inScope and not (lowFatigue and not grindTurning) and not healingUrgently and not hunt.containerWork and not hunt.diagnosis
         and not hunt.pendingCoinPickup and not hunt.pendingGearPickup then
         hunt.gear:checkShield(data.shield_readied)
         if hunt.gear:step(now) then return end
@@ -4433,10 +4394,8 @@ local function tick()
     local needsRoomTreat = not grindTurning and hunt.healUpEnabled and hunt.roomClear
         and not hunt.treatingWithGroup and not hunt.finishedGroupRest
         and health <= settings.emptyRoomGoal and not hunt.noTreatInjuryHP
-    local deferWeaponFallback = cleric and canCast and energy and hunt.clericVigorActive
+    if not grindTurning and not lowFatigue and restoreFatigueStyle(energy, data.weapon_readied) then return end
     if not grindTurning and not groupHealer and (not isDragon or hunt.target) then
-        if not deferWeaponFallback and (not grouped or hunt.fatigueFallback and energy and energy > settings.restoreStyleAbove)
-            and switchWeaponWhenTired(energy, data.weapon_readied) then return end
         if not isDragon and not needsRoomTreat and not hunt.treating and chaseNext() then return end
     end
 
@@ -4520,11 +4479,7 @@ local function tick()
             if not grindTurning then return end
         end
     end
-    if deferWeaponFallback and not grindTurning and not groupHealer and (not isDragon or hunt.target)
-        and (not grouped or hunt.fatigueFallback and energy and energy > settings.restoreStyleAbove)
-        and switchWeaponWhenTired(energy, data.weapon_readied) then return end
-
-    if hunt.stepYardPractice(data, now) then return end
+    if (not lowFatigue or grindTurning) and hunt.stepYardPractice(data, now) then return end
     if not hunt.target then
         if not grindTurning and chaseNext() then return end
         if not grindTurning then walkNext() end
@@ -4624,7 +4579,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.gearInventoryFull = previous and previous.gearInventoryFull or false
     hunt.lootInventoryCount = nil
     hunt.swapTarget, hunt.swapTried = nil, nil
-    hunt.fatigueWeaponAttempt, hunt.lyingDown = 0, false
+    hunt.lyingDown = false
     hunt.knockedDown = previous and previous.knockedDown or false
     hunt.lastPosition = tonumber(data.position)
     if hunt.knockedDown then
@@ -5209,8 +5164,7 @@ local ok, err = pcall(function()
             if hunt.lastWeaponReadied == true and data.weapon_readied == false then
                 hunt.weaponKeyword = nil
             end
-            if (hunt.lastAction == "ready weapon" and data.weapon_readied == true)
-                or (hunt.lastAction == "remove weapon" and data.weapon_readied == false) then
+            if hunt.lastAction == "remove weapon" and data.weapon_readied == false then
                 releaseActionDelay()
             end
             hunt.lastWeaponReadied = data.weapon_readied
