@@ -969,6 +969,9 @@ local function issue(command, delay, kind, key)
     if kind == "treat" or (kind == "lay hands" and not hunt.grindTurning) then
         hunt.treatReply = { kind = kind, deadline = now + settings.recoveryReplyTimeout }
     end
+    if kind == "strip" and not hunt.grindTurning then
+        hunt.stripReply = { deadline = now + settings.lootReplyTimeout, selector = key }
+    end
     if kind == "attack" or kind == "turn" or kind == "range" then
         hunt.combatRequest = { identity = key, target = hunt.target, awaiting = true }
     end
@@ -1287,7 +1290,7 @@ local function onRoomTitle(title)
     if hunt.lookDeadline then releaseActionDelay() end
     onRoomChange()
     local movement = hunt.pendingDirection
-    if movement and movement.checkRoom and hunt.room and movement.room == hunt.room
+    if movement and movement.checkRoom and not hunt.lookDeadline and hunt.room and movement.room == hunt.room
         and hunt.roomTitle == title then
         movement.sameRoomView = true
     end
@@ -2887,6 +2890,19 @@ local function onOutput(line)
     hunt.observeFatigueRecovery(line, now)
     observeGroupDamage(line)
     local delay = tonumber(line:match("^%[([%d.]+) sec%. delay%]$"))
+    local strip = hunt.stripReply
+    if strip then
+        if line:match("^You strip the .+'s body%.$") then
+            strip.began = true
+        elseif (strip.began and delay) or line:match("^I don't think the .+ appreciates that!$")
+            or line == "I don't see what you are referring to." or line == "You must stand up first!" then
+            hunt.stripReply = nil
+        elseif line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
+            hunt.stripTried[strip.selector], hunt.stripReply = nil, nil
+        elseif delay then
+            strip.deadline = math.max(strip.deadline, now + delay + settings.lootReplyTimeout)
+        end
+    end
     local treatment = hunt.treatReply
     if treatment then
         if (treatment.kind == "lay hands" and line == "You place your hands upon your chest and pray for a moment.")
@@ -2942,6 +2958,12 @@ local function onOutput(line)
 
     local title = line:match("^%[([%a][^%]]*)%]$")
     if title then onRoomTitle(title); return end
+    if not hunt.grindTurning and hunt.readingRoom and hunt.roomTitle == "Beast's Nest" and hunt.room
+        and line:match("^Assorted dead sticks and branches cover the ground here%.") then
+        local loops = hunt.loopExits[hunt.room] or {}
+        loops.southwest = true
+        hunt.loopExits[hunt.room] = loops
+    end
 
     local players = line:match("^In the area is (%S.*)$") or line:match("^In the area are (%S.*)$")
         or line:match("^In the room is (%S.*)$") or line:match("^In the room are (%S.*)$")
@@ -4321,6 +4343,12 @@ local function tick()
         end
         return
     end
+    if hunt.stripReply then
+        if now >= hunt.stripReply.deadline then
+            hunt.stop("No reply to strip. TheHunt stopped to avoid adding to the server queue.")
+        end
+        return
+    end
     local yardPending = hunt.yardPractice and hunt.yardPractice.pending
     if yardPending then
         if now >= yardPending.deadline then hunt.stop("Weapon practice timed out waiting for " .. yardPending.kind .. ".") end
@@ -4691,7 +4719,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.grindTurning = grindTurning == true
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
-    hunt.loopExits = previous and previous.loopExits or {}
+    hunt.loopExits = previous and previous.confirmedLoopExits or {}
     hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
     hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
     hunt.crowdEscape, hunt.escapeTried = nil, {}
@@ -4706,6 +4734,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.treatingWithGroup, hunt.finishedGroupRest = false, false
     hunt.noTreatInjuryHP = nil
     hunt.treatReply = previous and previous.treatReply or nil
+    hunt.stripReply = previous and previous.stripReply or nil
     hunt.pendingRecovery, hunt.recoveryHealth = nil, nil
     hunt.recoveryQueueReply, hunt.recoveryResetUsed = nil, false
     hunt.gearInventoryFull = previous and previous.gearInventoryFull or false
@@ -4785,7 +4814,7 @@ function hunt.recoveryState()
         room = hunt.room, allMobs = hunt.allMobs, grindTurning = hunt.grindTurning,
         readyAt = math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt),
         walk = hunt.walk, lastDirection = hunt.lastDirection, shareAll = hunt.shareAll,
-        loopExits = hunt.loopExits,
+        confirmedLoopExits = hunt.loopExits,
         lowHealthRetreat = hunt.lowHealthRetreat,
         finishEmergencyHealUp = hunt.finishEmergencyHealUp,
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
@@ -4800,6 +4829,7 @@ function hunt.recoveryState()
         treating = hunt.treating,
         treatingWithGroup = hunt.treatingWithGroup, finishedGroupRest = hunt.finishedGroupRest,
         treatReply = hunt.treatReply,
+        stripReply = hunt.stripReply,
         fatigueResting = hunt.fatigueResting,
         psiVigorKnown = hunt.psiVigorKnown, nextPsiPowerCheck = hunt.nextPsiPowerCheck,
         psiVigorReply = hunt.psiVigorReply, psiVigorRetry = hunt.psiVigorRetry,
@@ -5281,6 +5311,8 @@ local ok, err = pcall(function()
             if not (movement and movement.checkRoom and movement.direction == direction and movement.room == hunt.room) then
                 hunt.pendingDirection = { direction = direction, room = hunt.room }
             end
+        elseif hunt.pendingDirection and (command == "look" or command == "l") then
+            hunt.pendingDirection.checkRoom, hunt.pendingDirection.sameRoomView = nil, nil
         elseif command == "info runespells" then
             hunt.recognizedCorridors, hunt.corridorReport = nil, nil
         end
