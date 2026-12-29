@@ -985,6 +985,10 @@ local function issue(command, delay, kind, key)
     if kind == "attack" or kind == "turn" or kind == "range" then
         hunt.combatRequest = { identity = key, target = hunt.target, awaiting = true }
     end
+    if hunt.inMercenaryYard() and hunt.targetDescription == "novice mercenary"
+        and (kind == "range" or (kind == "attack" and command:match("^kill "))) then
+        hunt.yardCombat = { kind = kind, deadline = now + settings.combatReplyTimeout }
+    end
     if hunt.grindTurning and (kind == "attack" or kind == "turn" or kind == "strip" or kind == "vigor") then
         hunt.grindAction = { kind = kind, deadline = now + math.max(delay, settings.combatReplyTimeout) }
     end
@@ -1246,7 +1250,7 @@ local function onRoomChange()
         releaseActionDelay()
     end
     hunt.pendingDirection = nil
-    hunt.yardBlockedExits, hunt.yardAttack, hunt.yardAttackMissed = nil, nil, nil
+    hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
     hunt.crowdEscape, hunt.escapeTried = nil, {}
     local pursuit = hunt.pursuit
     if pursuit and pursuit.departed and pursuit.origin == hunt.room and pursuit.direction == hunt.lastDirection then
@@ -1438,12 +1442,11 @@ local function confirmAttack(line)
         or line:match("^You punch at the (.+)!$") or line:match("^You engage the (.+)!$")
     if not subject then return end
     local identity = combatantIdentity(subject:lower())
-    local yardAttack = hunt.yardAttack and hunt.yardAttack.identity == request.identity
-    if yardAttack then
+    if hunt.yardCombat and hunt.yardCombat.kind == "attack" then
         -- Room listings and combat replies can number the same mercenary differently.
         local commandPosition = request.target:match("^(%d+)%a+ ") or "1"
         if identity == request.identity or identity == commandPosition .. " novice mercenary" then
-            hunt.yardAttack, hunt.yardAttackMissed = nil, nil
+            hunt.yardCombat, hunt.yardCombatMissed = nil, nil
         end
     end
     if identity ~= request.identity then return end
@@ -2166,7 +2169,7 @@ local function handleDeath(line)
         or line:match("^The .+ lets out a guttural moan and crashes heavily to the ground%.$")
         or line:match("^The .+ collapses to the ground a final time with a massive THUD%.$")) then return false end
     hunt.rejectedTargets, hunt.stripTried, hunt.pickupTried = {}, {}, {}
-    if noviceDeath or line:match("^But the .-novice mercenary is dead!$") then hunt.yardAttack = nil end
+    if noviceDeath or line:match("^But the .-novice mercenary is dead!$") then hunt.yardCombat = nil end
     hunt.collectDrops = hunt.lootEnabled and (hunt.collectDrops or dropped)
     refreshTarget()
     return true
@@ -2311,9 +2314,9 @@ do
         local blocked, visible = hunt.yardBlockedExits or {}, {}
         for _, direction in ipairs(hunt.exits) do visible[direction] = true end
         local fallback
-        for index, direction in ipairs(route) do
+        for _, direction in ipairs(route) do
             if visible[direction] and not blocked[direction] then
-                if index == 1 or direction ~= back then return direction end
+                if direction ~= back then return direction end
                 fallback = direction
             end
         end
@@ -2656,9 +2659,9 @@ local function onOutput(line)
         observeGrindAction(line, delay)
         if line == "** Command Queue Cleared." then resyncGrindQueue(); return end
     end
-    if line == "** Command Queue Cleared." then hunt.yardAttack, hunt.yardAttackMissed = nil, nil end
-    if line:match("^%* Type%-ahead queue full") and hunt.yardAttack then
-        hunt.yardAttack = nil
+    if line == "** Command Queue Cleared." then hunt.yardCombat, hunt.yardCombatMissed = nil, nil end
+    if line:match("^%* Type%-ahead queue full") and hunt.yardCombat then
+        hunt.yardCombat = nil
         refreshTarget()
         hunt.readyAt = now + 1
     end
@@ -2839,11 +2842,11 @@ local function onOutput(line)
     readTacticalRank(line)
     if turnResult(line) then return end
     if handleRankFailure(line) then
-        hunt.yardAttack = nil
+        hunt.yardCombat = nil
         return
     end
     if handleFlee(line) then
-        hunt.yardAttack = nil
+        hunt.yardCombat = nil
         return
     end
     if handleDeath(line) then return end
@@ -2853,7 +2856,7 @@ local function onOutput(line)
         local request = hunt.combatRequest
         if request and request.identity then
             request.awaiting = false
-            hunt.yardAttack = nil
+            hunt.yardCombat = nil
             hunt.aggressionBlocked[request.identity] = true
             refreshTarget()
             releaseActionDelay()
@@ -2886,7 +2889,12 @@ local function onOutput(line)
     elseif line == "You're too close." then
         if hunt.target then hunt.rangeCommand = "advance 1" end
     elseif line:match("^You retreat %d+ UDs? to the rear!") or line:match("^You advance another %d+ UDs?!") then
-        if hunt.lastAction == "range" and hunt.rankRecovery then releaseRankDelay() end
+        if hunt.yardCombat and hunt.yardCombat.kind == "range" then
+            hunt.yardCombat, hunt.yardCombatMissed = nil, nil
+            releaseActionDelay(0.25)
+        elseif hunt.lastAction == "range" and hunt.rankRecovery then
+            releaseRankDelay()
+        end
         hunt.rankRecovery = nil
     elseif (line == "You cannot move in that direction." or line:match(" blocks you from leaving!$"))
         and hunt.pendingDirection then
@@ -2904,7 +2912,7 @@ local function onOutput(line)
         if (hunt.lastAction == "attack" or hunt.lastAction == "range" or hunt.lastAction == "turn")
             and request and request.awaiting and hunt.target and request.identity == hunt.targetIdentity then
             request.awaiting = false
-            hunt.yardAttack = nil
+            hunt.yardCombat = nil
             if hunt.grindTurning and line == "This power only works against undead." then
                 hunt.notTurnable[hunt.targetDescription] = true
             end
@@ -3753,10 +3761,6 @@ local function attackNext(readied, fatigue)
         issue("nock dart", 1, "nock")
         return
     end
-    if verb == "kill" and hunt.inMercenaryYard() and hunt.targetDescription == "novice mercenary" then
-        if hunt.yardAttack then return end
-        hunt.yardAttack = { identity = hunt.targetIdentity, deadline = getEpoch() + settings.combatReplyTimeout }
-    end
     issue(verb .. " " .. hunt.target, 4.5, "attack", hunt.targetIdentity)
 end
 
@@ -3810,15 +3814,15 @@ local function tick()
     if hunt.pendingDirection and hunt.lastAction == "walk" and hunt.inMercenaryYard() then
         hunt.rejectYardWalk(now)
     end
-    if hunt.yardAttack then
-        if not hunt.lowHealthRetreat and now < hunt.yardAttack.deadline then return end
-        hunt.yardAttack = nil
+    if hunt.yardCombat then
+        if not hunt.lowHealthRetreat and now < hunt.yardCombat.deadline then return end
+        hunt.yardCombat = nil
         if not hunt.lowHealthRetreat then
-            if hunt.yardAttackMissed then
-                hunt.stop("No reply to two Yard attacks. Check combat before restarting.")
+            if hunt.yardCombatMissed then
+                hunt.stop("No reply to two Yard combat commands. Check combat before restarting.")
                 return
             end
-            hunt.yardAttackMissed = true
+            hunt.yardCombatMissed = true
             refreshTarget()
         end
     end
@@ -3871,7 +3875,11 @@ local function tick()
     end
     if occupied then
         hunt.pursuit = nil
-        if not hunt.grindTurning and hunt.inScope and not hunt.needsLook then walkNext(true) end
+        if hunt.yardBlockedExits and hunt.walk and hunt.needsLook then
+            if now >= hunt.lookAfter then lookRoom(now) end
+        elseif not hunt.grindTurning and hunt.inScope and not hunt.needsLook then
+            walkNext(true)
+        end
         return
     end
 
@@ -4117,7 +4125,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.grindTurning = grindTurning == true
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
-    hunt.yardBlockedExits, hunt.yardAttack, hunt.yardAttackMissed = nil, nil, nil
+    hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
     hunt.crowdedRooms, hunt.crowdEscape, hunt.escapeTried = {}, nil, {}
     hunt.lowHealthRetreat = previous and previous.lowHealthRetreat or nil
     hunt.pursuit = nil
