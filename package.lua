@@ -1,4 +1,4 @@
-local config, data, makeEngine, makeUpdater, makeDigest = ...
+local config, data, makeEngine, makeUpdater, makeDigest, makeStatusBox = ...
 local name = config.name
 local command = name:lower()
 local root = getMudletHomeDir() .. "/DragonGateCombat" .. (config.localData and "Local" or "")
@@ -75,7 +75,7 @@ local engine
 local savedFields = {
     wsetMode = "string", wsetWeaponType = "string", targetMode = "string",
     turnEnabled = "boolean", nestOnly = "boolean", groupEnabled = "boolean",
-    coinsEnabled = "boolean", itemsEnabled = "boolean", stripEnabled = "boolean",
+    coinsEnabled = "boolean", itemsEnabled = "boolean", stripEnabled = "boolean", healUpEnabled = "boolean",
     grindGroupEnabled = "boolean", grindAttackEnabled = "boolean",
     grindStripEnabled = "boolean", grindCoinsEnabled = "boolean", grindItemsEnabled = "boolean",
 }
@@ -130,7 +130,7 @@ end
 if data.DragonGateLootWords and not (DGSharedLootWords and DGSharedLootWords.rejected) then
     DGSharedLootWords = data.DragonGateLootWords()
 end
-engine = makeEngine({ name = name, data = data, claim = claim, loadSettings = loadSettings,
+engine = makeEngine({ name = name, data = data, claim = claim, loadSettings = loadSettings, statusBox = makeStatusBox(), version = package.version,
     sharedLootWords = DGSharedLootWords })
 for field in pairs(savedFields) do defaults[field] = engine[field] end
 
@@ -207,7 +207,7 @@ function package.run(action, aliasName)
         return package.setStyle(style, subtype ~= "" and subtype or nil)
     end
 
-    if action == "status" or action == "help" then
+    if action == "help" then
         package.say("Version " .. package.version .. ".")
     end
     if action == "help" then

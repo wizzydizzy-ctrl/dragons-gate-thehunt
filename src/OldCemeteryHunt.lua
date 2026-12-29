@@ -103,6 +103,7 @@ local hunt = { events = {}, paused = {}, wsetMode = savedWset, wsetWeaponType = 
     permanentAlias = permanentAlias, turnEnabled = turnEnabled, spellcastingLevels = observedLevels,
     pendingSkill = pendingSkill, dragonPaths = dragonPaths, observedDeities = observedDeities, targetMode = targetMode,
     groupEnabled = previousHunt and previousHunt.groupEnabled == true or false,
+    healUpEnabled = not previousHunt or previousHunt.healUpEnabled ~= false,
     grindGroupEnabled = previousHunt and previousHunt.grindGroupEnabled == true or false,
     nestOnly = previousHunt and previousHunt.nestOnly == true or false,
     namedHealer = previousHunt and previousHunt.namedHealer,
@@ -4046,7 +4047,7 @@ local function tick()
     if canLoot and lootNext(now) then return end
     if restWithGroup(name, hp, hpMax, fatigue) then return end
     local groupHealer = not grindTurning and profile.groupHealer and cleric and withGroup
-    local needsRoomTreat = not grindTurning and hunt.roomClear
+    local needsRoomTreat = not grindTurning and hunt.healUpEnabled and hunt.roomClear
         and not hunt.treatingWithGroup and not hunt.finishedGroupRest
         and health <= settings.emptyRoomGoal and not hunt.noTreatInjuryHP
     local deferWeaponFallback = cleric and canCast and energy and hunt.clericVigorActive
@@ -4104,7 +4105,7 @@ local function tick()
     if not grindTurning and treatAfterCombat(name, needsRoomTreat, fatigue) then return end
 
     if not hunt.target then
-        if not grindTurning and hunt.roomClear and canCast and cleric and health <= settings.emptyRoomGoal then
+        if needsRoomTreat and canCast and cleric then
             local spell, waiting = recoverySpell(nameKey, profile.heal, "heal", now)
             if waiting then return end
             if spell then
@@ -4397,6 +4398,10 @@ local huntToggles = {
         end,
     },
     group = { field = "groupEnabled", status = groupStatus },
+    healup = {
+        field = "healUpEnabled",
+        status = function() return hunt.healUpEnabled and "Heal up to 85% on." or "Heal up to 85% off." end,
+    },
     strip = {
         field = "stripEnabled",
         status = function() return hunt.stripEnabled and "Corpse stripping on." or "Corpse stripping off." end,
@@ -4473,9 +4478,71 @@ local function setHuntToggle(toggle, enabled)
     if toggle.changed then toggle.changed(enabled) end
 end
 
+local function showStatusBox(grindCommand)
+    local active = hunt.running and hunt.grindTurning == grindCommand
+    local state, detail = "STOPPED", nil
+    if active then
+        state = "RUNNING"
+        if nestRestricted() and not nestExits[hunt.room] then state, detail = "PAUSED", "Outside Beast's Nest (rooms 8452–8468)."
+        elseif hunt.crowdEscape then state, detail = "WAITING", "Too many mobs without a group healer."
+        elseif hunt.lowHealthRetreat then state, detail = "RECOVERING", "Low HP. Finding a clear room and healing above 85%."
+        elseif hunt.treatingWithGroup then state, detail = "RECOVERING", "Resting with the group."
+        elseif roomOccupied() then
+            local party = currentParty()
+            detail = hunt.walk and not (party and party.leader) and "Another player is here. Walking only."
+                or "Another player is in the room."
+            state = "PAUSED"
+        elseif hunt.roomReadFailed then state, detail = "PAUSED", "Room view incomplete. Use look or move."
+        elseif hunt.recoveryQueueReply and hunt.recoveryQueueReply.warned then
+            state, detail = "PAUSED", "Queue clear unconfirmed. Use q c to resync."
+        elseif not hunt.inScope or hunt.readingRoom or hunt.lookDeadline then state, detail = "WAITING", "Reading the room."
+        elseif hunt.recovering or hunt.clericVigorActive or hunt.treating then state = "RECOVERING"
+        end
+    end
+    local color = state == "RUNNING" and "green" or state == "STOPPED" and "red" or "yellow"
+    local rows = { { "Session", state, color } }
+    if detail then rows[#rows + 1] = { "Activity", detail } end
+    if active then
+        rows[#rows + 1] = { "Target", hunt.target or "None" }
+        local gearStatus = hunt.gear:status()
+        if gearStatus then rows[#rows + 1] = { "Gear", gearStatus, "yellow" } end
+    end
+    local _, name = vitals()
+    local _, class, race, path = characterProfile(normalized(name))
+    rows[#rows + 1] = { "Profile", combatProfiles.describe(class, race, path) }
+    local style = wsetStatus():gsub("^wset ", ""):gsub(" %-> ", " / ")
+    rows[#rows + 1] = { "Attack style", style }
+    if grindCommand then
+        rows[#rows + 1] = { "Attacking", hunt.grindAttackEnabled }
+        rows[#rows + 1] = { "Group combat", hunt.grindGroupEnabled }
+        rows[#rows + 1] = { "Corpse stripping", hunt.grindStripEnabled }
+        rows[#rows + 1] = { "Coin pickup", hunt.grindCoinsEnabled }
+        rows[#rows + 1] = { "Item pickup", hunt.grindItemsEnabled }
+    else
+        rows[#rows + 1] = { "Target mode", hunt.targetMode }
+        rows[#rows + 1] = { "Walking", hunt.walk == true }
+        rows[#rows + 1] = { "Turn Undead", class == "cleric" and hunt.turnEnabled == true }
+        rows[#rows + 1] = { "Group combat", hunt.groupEnabled }
+        rows[#rows + 1] = { "Room sharing", hunt.shareAll or hunt.sharedRoom ~= nil }
+        rows[#rows + 1] = { "Beast's Nest limit", hunt.nestOnly }
+        rows[#rows + 1] = { "Coin pickup", hunt.coinsEnabled }
+        rows[#rows + 1] = { "Item pickup", hunt.itemsEnabled }
+        rows[#rows + 1] = { "Corpse stripping", hunt.stripEnabled }
+        rows[#rows + 1] = { "Heal up to 85%", hunt.healUpEnabled }
+        if hunt.sharedRoom then rows[#rows + 1] = { "Sharing with", hunt.sharedRoom.displayName } end
+        if hunt.namedHealer then rows[#rows + 1] = { "Group healer", hunt.namedHealer } end
+        local party = currentParty()
+        local resting = seatedGroupmate()
+        if party and party.leader then rows[#rows + 1] = { "Following", party.leader } end
+        if resting then rows[#rows + 1] = { "Waiting to move", resting .. " is resting.", "yellow" } end
+    end
+    packaged.statusBox(grindCommand and "GrindTurning" or "TheHunt", packaged.version, rows)
+end
+
 function hunt.command(action, commandName)
     action = (action or ""):lower():match("^%s*(.-)%s*$"):gsub("%s+", " ")
     local grindCommand = commandName == "grindturning"
+    if action == "status" and packaged and packaged.statusBox then return showStatusBox(grindCommand) end
     if action == "" then
         action = hunt.running and hunt.grindTurning == grindCommand and "stop" or "start"
     end
@@ -4499,7 +4566,7 @@ function hunt.command(action, commandName)
                 .. "Use wset to select the attack style.", "GrindTurning")
         else
             message("thehunt toggles the session. Explicit commands: start, stop, status, help.\n"
-                .. "Toggles: turn, walking, nest, group, share, loot, loot coins, loot items, strip. Add on or off to set a toggle.\n"
+                .. "Toggles: turn, walking, nest, group, share, loot, loot coins, loot items, strip, healup. Add on or off to set a toggle.\n"
                 .. "Other commands: targets undead|living|both, healer NAME|off, share NAME, wset.")
         end
     elseif grindCommand and action == "start" then
@@ -4602,7 +4669,7 @@ function hunt.command(action, commandName)
         lines[#lines + 1] = "Profile: " .. combatProfiles.describe(class, race, path) .. "."
         message(table.concat(lines, "\n"))
     else
-        message("Use thehunt start, status, stop, turn, walking, nest, group, healer, share, loot, loot coins, loot items, strip, or targets undead|living|both. Add on or off to set a switch explicitly.")
+        message("Use thehunt start, status, stop, turn, walking, nest, group, healer, share, loot, loot coins, loot items, strip, healup, or targets undead|living|both. Add on or off to set a switch explicitly.")
     end
 end
 
