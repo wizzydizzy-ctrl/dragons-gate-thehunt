@@ -55,6 +55,7 @@
 
 local options = ...
 local packaged = type(options) == "table" and options or nil
+local stance = packaged and packaged.stance
 local source = debug.getinfo(1, "S").source
 local file = source:match("^@(.+)")
 local directory = file and (file:match("^(.*[/\\])") or "./")
@@ -3980,6 +3981,16 @@ local function tick()
     if report and hp == report.gmcpHP and report.hpMax > 0 then hp, hpMax = report.hp, report.hpMax end
     if hunt.noTreatInjuryHP and hp < hunt.noTreatInjuryHP then hunt.noTreatInjuryHP = nil end
 
+    if stance and hunt.inScope and not hunt.readingRoom and not hunt.needsLook
+        and not hunt.lowHealthRetreat and not hunt.recovering then
+        local party = currentParty()
+        local grouped = party and (party.leader or next(party.followers) ~= nil)
+        local desired = hunt.grindTurning and "defensive"
+            or (not occupied and grouped and "frenzied")
+            or (hunt.inMercenaryYard() and "defensive")
+        if stance.step(desired, now) then return end
+    end
+
     if stepDefense(now) then return end
 
     if occupied then
@@ -4512,6 +4523,11 @@ local function showStatusBox(grindCommand)
     rows[#rows + 1] = { "Profile", combatProfiles.describe(class, race, path) }
     local style = wsetStatus():gsub("^wset ", ""):gsub(" %-> ", " / ")
     rows[#rows + 1] = { "Attack style", style }
+    if stance then
+        local current, eligible = stance.status()
+        rows[#rows + 1] = { "Stance eligible", eligible }
+        rows[#rows + 1] = { "Combat stance", current }
+    end
     if grindCommand then
         rows[#rows + 1] = { "Attacking", hunt.grindAttackEnabled }
         rows[#rows + 1] = { "Group combat", hunt.grindGroupEnabled }
@@ -4698,6 +4714,7 @@ local ok, err = pcall(function()
         observeCharacter(trimmed)
         observeCorridors(trimmed)
         observeParty(trimmed)
+        if stance then stance.observe(trimmed) end
         observeRighteousGlobe(trimmed)
         if observeRunes(trimmed) and hunt.running then releaseActionDelay() end
         if hunt.running then onOutput(line) end
@@ -4796,6 +4813,7 @@ local ok, err = pcall(function()
         end
     end)
     addEvent("sysDisconnectionEvent", function()
+        if stance then stance.reset() end
         discardRuneCounts()
         hunt.righteousGlobe = nil
         hunt.party = { followers = {} }
