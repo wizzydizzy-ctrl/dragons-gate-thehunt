@@ -3,7 +3,8 @@
 -- thehunt status      Show the current target or recovery state.
 -- thehunt stop        Stop the hunt.
 -- thehunt walking     Toggle random walking. Add on or off to set it explicitly.
--- thehunt nest on|off Limit hunting and automatic movement to Beast's Nest rooms 8452–8468.
+-- thehunt monlimit on|off Set the monster-count retreat toggle.
+-- thehunt monlimit NUMBER Set the maximum number of living monsters to fight.
 -- thehunt healer NAME|off Identify a group healer whose class is hidden by their title.
 -- thehunt turn        Toggle Turn Undead. Add on or off to set it explicitly.
 -- thehunt group       Toggle combat with confirmed groupmates present. Defaults to off.
@@ -106,7 +107,8 @@ local hunt = { events = {}, paused = {}, wsetMode = savedWset, wsetWeaponType = 
     groupEnabled = previousHunt and previousHunt.groupEnabled == true or false,
     healUpEnabled = not previousHunt or previousHunt.healUpEnabled ~= false,
     grindGroupEnabled = previousHunt and previousHunt.grindGroupEnabled == true or false,
-    nestOnly = previousHunt and previousHunt.nestOnly == true or false,
+    monLimitEnabled = previousHunt and previousHunt.monLimitEnabled == true or false,
+    monLimit = previousHunt and previousHunt.monLimit or 3,
     namedHealer = previousHunt and previousHunt.namedHealer,
     lootEnabled = not previousHunt or previousHunt.lootEnabled ~= false,
     grindAttackEnabled = not previousHunt or previousHunt.grindAttackEnabled ~= false,
@@ -248,41 +250,8 @@ local shortDirections = {
     n = "north", s = "south", e = "east", w = "west", ne = "northeast", nw = "northwest",
     se = "southeast", sw = "southwest", u = "up", d = "down",
 }
--- Directional connections from the Spur – Outskirts map. The overgrown path
--- between 8454 and 8455 needs a manual search and traversal.
-local nestExits = {
-    [8452] = { northeast = 8453 },
-    [8453] = { north = 8454, southwest = 8452 },
-    [8454] = { south = 8453 },
-    [8455] = { north = 8456, southeast = 8458 },
-    [8456] = { south = 8455 },
-    [8457] = { northeast = 8462 },
-    [8458] = { northeast = 8459, south = 8457, northwest = 8455 },
-    [8459] = { north = 8460, southeast = 8458 },
-    [8460] = { southeast = 8465, south = 8459 },
-    [8461] = { east = 8464, south = 8462, southwest = 8460 },
-    [8462] = { north = 8461, northeast = 8463 },
-    [8463] = { southwest = 8462, west = 8456 },
-    [8464] = { west = 8461 },
-    [8465] = { north = 8463, northeast = 8466, northwest = 8460 },
-    [8466] = { north = 8467, southwest = 8465 },
-    [8467] = { south = 8466, west = 8468 },
-    [8468] = { east = 8467, south = 8463 },
-}
-local function nestRestricted()
-    return hunt.nestOnly and hunt.allMobs and not hunt.grindTurning
-end
-
 local function huntAreaStatus()
-    if nestRestricted() then return "Hunting in Beast's Nest (rooms 8452–8468)." end
     return hunt.allMobs and "Hunting mapped mobs in any area." or "Old Cemetery mode enabled."
-end
-
-local function canUseExit(direction)
-    if not nestRestricted() then return true end
-    local exits = nestExits[hunt.room]
-    local destination = exits and exits[direction]
-    return destination and (hunt.crowdedRooms[destination] or 0) <= getEpoch()
 end
 
 local pickupOrder = { "coin", "bag", "pouch", "sack", "box", "coffer", "chest", "torture" }
@@ -1315,8 +1284,7 @@ local function onRoomChange()
 end
 
 function hunt.huntingRoomAllowed(title)
-    if hunt.allMobs then return not nestRestricted() or nestExits[hunt.room] ~= nil end
-    return normalized(title):gsub("%.$", "") == "old cemetery"
+    return hunt.allMobs or normalized(title):gsub("%.$", "") == "old cemetery"
 end
 
 local function onRoomTitle(title)
@@ -3566,7 +3534,7 @@ local function chaseNext()
     if not pursuit or pursuit.departed or pursuit.origin ~= hunt.room or not hunt.roomClear then return end
 
     for _, direction in ipairs(hunt.exits) do
-        if direction == pursuit.direction and canUseExit(direction) then
+        if direction == pursuit.direction then
             if hunt.recoverFatigueBeforeMoving(party) then return true end
             if sitting == true or hunt.lyingDown then
                 issue("stand", 2, "stand")
@@ -3607,28 +3575,25 @@ local function walkNext(occupied)
     local choices = {}
     local back, fallback = opposites[hunt.lastDirection], nil
     for _, direction in ipairs(hunt.exits) do
-        if canUseExit(direction) then
-            if direction == back then fallback = direction else choices[#choices + 1] = direction end
-        end
+        if direction == back then fallback = direction else choices[#choices + 1] = direction end
     end
     local direction = #choices > 0 and choices[math.random(#choices)] or fallback
     if direction then walk(direction, true) end
 end
 
-local function backOutOfCrowd(now)
+local function backOutOfCrowd()
     if not hunt.crowdEscape then
         hunt.crowdEscape = true
         hunt.pursuit = nil
         message(hunt.livingMobCount .. " living mobs and no group healer. Backing out or waiting for a safe exit.")
     end
-    if hunt.room then hunt.crowdedRooms[hunt.room] = now + 60 end
     local party = currentParty()
     if (party and party.leader) or seatedGroupmate() then return end
 
     local back = opposites[hunt.lastDirection]
     local escape
     for _, direction in ipairs(hunt.exits) do
-        if not hunt.escapeTried[direction] and canUseExit(direction) then
+        if not hunt.escapeTried[direction] then
             escape = escape or direction
             if direction == back then escape = direction; break end
         end
@@ -4102,7 +4067,7 @@ local function restWithGroup(name, hp, hpMax, fatigue)
     return false
 end
 
-function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied)
+function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMonsterLimit)
     local retreat = hunt.lowHealthRetreat
     if not retreat then return false end
     if hunt.pendingDirection or hunt.readingRoom or hunt.lookDeadline then return true end
@@ -4112,7 +4077,14 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied)
     end
 
     local health = hp / hpMax
-    if hunt.target and health > settings.fightWhileRecoveringAbove
+    if retreat.monLimit and not retreat.reachedClearRoom
+        and (not hunt.monLimitEnabled or (hunt.room == retreat.origin and not overMonsterLimit))
+        and health >= settings.retreatBelow then
+        hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
+        return false
+    end
+    if hunt.target and health > settings.fightWhileRecoveringAbove and not overMonsterLimit
+        and (not retreat.monLimit or retreat.reachedClearRoom)
         and not occupied and hunt.huntingRoomAllowed(hunt.roomTitle) then
         hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
         hunt.finishEmergencyHealUp, hunt.treating = true, false
@@ -4121,6 +4093,7 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied)
     end
 
     if hunt.roomClear and not occupied then
+        retreat.reachedClearRoom = true
         if health > settings.emptyRoomGoal then
             if treatAfterCombat(name, false, fatigue) then return true end
             hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
@@ -4148,6 +4121,10 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied)
         issue("stand", 2, "stand")
         return true
     end
+
+    local party = currentParty()
+    if retreat.monLimit and health >= settings.retreatBelow
+        and ((party and party.leader) or seatedGroupmate()) then return true end
 
     local best, fewest
     local back = opposites[hunt.lastDirection]
@@ -4312,7 +4289,6 @@ local function tick()
         message(health < settings.retreatBelow and "HP below 33%. Finding a room without hostile mobs to recover."
             or "A hostile mob interrupted treatment at 50% HP or less. Finding a clear room to recover.")
     end
-    if nestRestricted() and not nestExits[hunt.room] and not hunt.lowHealthRetreat then return end
     local now = getEpoch()
     local prayer = hunt.prayer
     if prayer and (prayer.confirmed or (not (prayer.repeatUntilRecovered or prayer.beforeMoving) and prayer.answeredAt))
@@ -4429,13 +4405,22 @@ local function tick()
     local occupied, groupmates, groupHealerPresent = roomOccupied()
     local withGroup = groupmates and next(groupmates) ~= nil
     if not withGroup and hunt.diagnosisRoster then hunt.diagnosisRoster, hunt.diagnosisJoinPending = nil, {} end
-    if hunt.lowHealthRetreat and hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied) then return end
     local party = currentParty()
     local following = party and party.leader ~= nil
     local grouped = party and (following or next(party.followers) ~= nil)
+    local overMonsterLimit = not hunt.grindTurning and not following and hunt.monLimitEnabled
+        and not occupied and hunt.inScope and not hunt.readingRoom and not hunt.needsLook
+        and hunt.livingMobCount > hunt.monLimit
+    if overMonsterLimit and not hunt.lowHealthRetreat then
+        hunt.lowHealthRetreat = { routes = {}, monLimit = true, origin = hunt.room }
+        hunt.pursuit, hunt.rankRecovery, hunt.rangeCommand = nil, nil, nil
+        message(("%d living mobs exceeds your limit of %d. Finding a clear room to heal.")
+            :format(hunt.livingMobCount, hunt.monLimit))
+    end
+    if hunt.lowHealthRetreat and hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMonsterLimit) then return end
     if not hunt.grindTurning and not following and hunt.inScope and not hunt.needsLook and not hunt.lookDeadline
-        and withGroup and not hunt.canTurn and not groupHealerPresent and hunt.livingMobCount > 3 then
-        backOutOfCrowd(now)
+        and not hunt.monLimitEnabled and withGroup and not hunt.canTurn and not groupHealerPresent and hunt.livingMobCount > 3 then
+        backOutOfCrowd()
         return
     end
     local report = hunt.recoveryHealth
@@ -4520,7 +4505,6 @@ local function tick()
 
     if hunt.crowdEscape then
         hunt.crowdEscape, hunt.escapeTried = nil, {}
-        if hunt.room then hunt.crowdedRooms[hunt.room] = nil end
     end
 
     if canLoot and lootNext(now) then return end
@@ -4708,7 +4692,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.walkFatigueRecovery = previous and previous.room == hunt.room and previous.walkFatigueRecovery or false
     hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
     hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
-    hunt.crowdedRooms, hunt.crowdEscape, hunt.escapeTried = {}, nil, {}
+    hunt.crowdEscape, hunt.escapeTried = nil, {}
     hunt.lowHealthRetreat = previous and previous.lowHealthRetreat or nil
     hunt.finishEmergencyHealUp = previous and previous.finishEmergencyHealUp or false
     hunt.pursuit = nil
@@ -4907,15 +4891,11 @@ local huntToggles = {
             return hunt.walk and "Auto-walk on." or "Auto-walk off."
         end,
     },
-    nest = {
-        field = "nestOnly",
+    monlimit = {
+        field = "monLimitEnabled",
         status = function()
-            return hunt.nestOnly and "Beast's Nest limit on (rooms 8452–8468)." or "Beast's Nest limit off."
-        end,
-        changed = function()
-            if not hunt.running or not hunt.allMobs or hunt.grindTurning then return end
-            hunt.inScope, hunt.pursuit, hunt.needsLook = false, nil, true
-            refreshTarget()
+            return ("Monster limit %s. Maximum %d living monsters."):format(
+                hunt.monLimitEnabled and "on" or "off", hunt.monLimit)
         end,
     },
     group = { field = "groupEnabled", status = groupStatus },
@@ -5004,9 +4984,10 @@ local function showStatusBox(grindCommand)
     local state, detail = "STOPPED", nil
     if active then
         state = "RUNNING"
-        if nestRestricted() and not nestExits[hunt.room] then state, detail = "PAUSED", "Outside Beast's Nest (rooms 8452–8468)."
+        if hunt.lowHealthRetreat then
+            state, detail = "RECOVERING", (hunt.lowHealthRetreat.monLimit and "Monster limit. " or "Low HP. ")
+                .. "Finding a clear room and healing above 85%."
         elseif hunt.crowdEscape then state, detail = "WAITING", "Too many mobs without a group healer."
-        elseif hunt.lowHealthRetreat then state, detail = "RECOVERING", "Low HP. Finding a clear room and healing above 85%."
         elseif hunt.knockedDown then state, detail = "RECOVERING", "Standing after a fall."
         elseif hunt.treatingWithGroup then state, detail = "RECOVERING", "Resting with the group."
         elseif roomOccupied() then
@@ -5051,7 +5032,8 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Turn Undead", class == "cleric" and hunt.turnEnabled == true }
         rows[#rows + 1] = { "Group combat", hunt.groupEnabled }
         rows[#rows + 1] = { "Room sharing", hunt.shareAll or hunt.sharedRoom ~= nil }
-        rows[#rows + 1] = { "Beast's Nest limit", hunt.nestOnly }
+        rows[#rows + 1] = { "Monster limit", hunt.monLimitEnabled }
+        rows[#rows + 1] = { "Max living monsters", hunt.monLimit }
         rows[#rows + 1] = { "Coin pickup", hunt.coinsEnabled }
         rows[#rows + 1] = { "Item pickup", hunt.itemsEnabled }
         rows[#rows + 1] = { "Corpse stripping", hunt.stripEnabled }
@@ -5093,7 +5075,8 @@ function hunt.command(action, commandName)
                 .. "Use wset to select the attack style.", "GrindTurning")
         else
             message("thehunt toggles the session. Explicit commands: start, stop, status, help.\n"
-                .. "Toggles: turn, walking, nest, group, share, loot, loot coins, loot items, strip, healup. Add on or off to set a toggle.\n"
+                .. "Toggles: turn, walking, monlimit, group, share, loot, loot coins, loot items, strip, healup. Add on or off to set a toggle.\n"
+                .. "Use thehunt monlimit NUMBER to set the maximum living monsters.\n"
                 .. "Other commands: targets undead|living|both, healer NAME|off, share NAME, wset.")
         end
     elseif grindCommand and action == "start" then
@@ -5118,7 +5101,7 @@ function hunt.command(action, commandName)
         message(grindCommand and (toggles.coins.status() .. "\n" .. toggles.items.status()) or huntLootStatus(),
             grindCommand and "GrindTurning" or "TheHunt")
     elseif (grindCommand and action ~= "status" and action ~= "stop" and command ~= "share" and not validToggle)
-        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "nest")) then
+        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "monlimit")) then
         message("Use grindturning start, stop, status, attack, group, share, loot coins, loot items, or strip. Use wset to select the attack style.")
     elseif validToggle then
         if not toggle.available or toggle.available() then
@@ -5126,6 +5109,14 @@ function hunt.command(action, commandName)
             setHuntToggle(toggle, enabled)
         end
         message(toggle.status(), grindCommand and "GrindTurning" or "TheHunt")
+    elseif command == "monlimit" then
+        local limit = value:match("^%d+$") and tonumber(value)
+        if limit and limit <= 9999 then
+            hunt.monLimit = limit
+            message(huntToggles.monlimit.status())
+        else
+            message("Use thehunt monlimit on, off, or a whole number from 0 to 9999.")
+        end
     elseif action == "start" then hunt.start(commandName == "thehunt")
     elseif action == "start all" then hunt.start(true)
     elseif action == "stop" then
@@ -5149,8 +5140,9 @@ function hunt.command(action, commandName)
     elseif action == "status" then
         local status
         if not hunt.running then status = "Stopped."
-        elseif nestRestricted() and not nestExits[hunt.room] then status = "Paused outside Beast's Nest (rooms 8452–8468)."
-        elseif hunt.lowHealthRetreat then status = "Low-HP retreat. Finding a clear room and recovering above 85%."
+        elseif hunt.lowHealthRetreat then
+            status = (hunt.lowHealthRetreat.monLimit and "Monster limit retreat. " or "Low-HP retreat. ")
+                .. "Finding a clear room and recovering above 85%."
         elseif hunt.crowdEscape then status = "Too many living mobs without a group healer. Waiting to leave."
         elseif hunt.treatingWithGroup then status = "Taking a recovery break with the group."
         elseif roomOccupied() then
@@ -5179,7 +5171,7 @@ function hunt.command(action, commandName)
             lines[#lines + 1] = "Other players are allowed in the room."
         else
             lines[#lines + 1] = huntLootStatus()
-            if hunt.allMobs then lines[#lines + 1] = huntToggles.nest.status() end
+            lines[#lines + 1] = huntToggles.monlimit.status()
             if hunt.namedHealer then lines[#lines + 1] = "Designated group healer: " .. hunt.namedHealer .. "." end
             local resting = seatedGroupmate()
             if resting then lines[#lines + 1] = "Movement waiting for " .. resting .. " to stand." end
@@ -5196,7 +5188,7 @@ function hunt.command(action, commandName)
         lines[#lines + 1] = "Profile: " .. combatProfiles.describe(class, race, path) .. "."
         message(table.concat(lines, "\n"))
     else
-        message("Use thehunt start, status, stop, turn, walking, nest, group, healer, share, loot, loot coins, loot items, strip, healup, or targets undead|living|both. Add on or off to set a switch explicitly.")
+        message("Use thehunt start, status, stop, turn, walking, monlimit, group, healer, share, loot, loot coins, loot items, strip, healup, or targets undead|living|both. Add on or off to set a switch explicitly.")
     end
 end
 

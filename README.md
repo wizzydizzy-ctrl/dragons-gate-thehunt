@@ -49,13 +49,14 @@ thehunt rollback
 - Retries an incomplete room view once. If it still cannot confirm the room, `thehunt status` identifies the wait. A new `look` or room entry can resume the hunt.
 - A grouped Heart Cleric checks sooner when a teammate joins or takes a heavy hit. Checks are spaced out when the group is stable, and a check still runs when the fight ends.
 - Fighters defend when monsters advance on or attack a confirmed groupmate. If several need help, TheHunt uses known HP or a brief diagnosis to prioritize the weakest.
+- `thehunt monlimit on` enables a monster-count limit in any hunting area. Set the maximum with `thehunt monlimit 3`, for example. With that setting, four or more living monsters trigger a retreat to a clear room to heal above 85% HP. Corpses, collared pets, and Mercenary instructors are excluded. The count and toggle are saved by race and class. The toggle starts off, with a saved default count of three.
 - While following a group leader, TheHunt keeps fighting in crowded rooms. If your own HP falls below 33%, the emergency retreat still applies.
 - Below 10% fatigue, TheHunt pauses automatic equipment changes and uses the character's recovery method. Clerics, RuneMages, Dragons, Bards, and Foresters use an eligible prepared Vigor spell when they can cast. Psions and Psycians use `psi vigor` when Vigor Self appears in `info psion` and they have PSI. These characters can rest in a clear room when they cannot cast. Fighters and other non-casters use Strengthen, which requires deity favor.
 - Claw attacks require at least 5 fatigue, leaving a point in reserve after a four-point double claw. Below 5, TheHunt uses the character's fatigue recovery method before clawing.
 - Before walking or pursuing a fleeing mob from a clear room while solo, TheHunt starts fatigue recovery below 25% and waits until fatigue is above 25%. A clear room below 20% fatigue gets a group recovery notice.
 - In the Beast's Nest, TheHunt recognizes snarling beast deaths and skips corpses another player already stripped, even when they stay in the room.
 
-Common switches include `thehunt turn`, `thehunt walking`, `thehunt nest`, `thehunt group`, `thehunt share`, `thehunt loot coins`, `thehunt loot items`, and `thehunt strip`. Run a switch by itself to toggle it or add `on` or `off`. Use `thehunt targets undead|living|both` to set which targets to engage.
+Common switches include `thehunt turn`, `thehunt walking`, `thehunt monlimit`, `thehunt group`, `thehunt share`, `thehunt loot coins`, `thehunt loot items`, and `thehunt strip`. Run a switch by itself to toggle it or add `on` or `off`. Use `thehunt targets undead|living|both` to set which targets to engage.
 
 TheHunt switches eligible characters to Frenzied when hunting with a confirmed group and to Defensive during solo Mercenary Yard practice. The status box shows stance eligibility and the current stance.
 
