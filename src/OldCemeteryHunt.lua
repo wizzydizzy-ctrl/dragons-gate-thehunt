@@ -2937,7 +2937,7 @@ local function onOutput(line)
         if hunt.lastAction == "sit" and line ~= "You must stand up first!" then releaseActionDelay() end
     elseif line == "You stand up." or line == "You are already standing!" then
         standing, sitting = true, false
-        hunt.lyingDown = false
+        hunt.lyingDown, hunt.knockedDown = false, false
         if hunt.lastAction == "stand" then releaseActionDelay() end
     elseif line == "Target is not injured." and hunt.lastAction == "treat"
         and (hunt.treating or hunt.treatingWithGroup) then
@@ -2948,8 +2948,18 @@ local function onOutput(line)
         and hunt.lastAction == "treat" and hunt.treating then
         sitting, standing, hunt.lyingDown = false, true, false
         releaseActionDelay()
-    elseif line == "You lie down." or line == "You settle in to rest." or line == "You are already resting!" then
+    elseif line == "You stumble and fall down!" or line == "You trip while attempting to step back!" then
+        standing, sitting, hunt.lyingDown, hunt.knockedDown = false, false, true, true
+        hunt.rankRecovery, hunt.rangeCommand = nil, nil
+        if hunt.lastAction == "range" then
+            if hunt.yardCombat and hunt.yardCombat.kind == "range" then hunt.yardCombat = nil end
+            releaseRankDelay()
+        end
+    elseif line == "You lie down." or line == "You settle in to rest." or line == "You are already resting!"
+        or line == "You are lying down." or line == "You fall back and lie down." then
         standing, sitting, hunt.lyingDown = false, false, true
+    elseif line == "You lose consciousness." or line == "You pass out from blood loss." then
+        hunt.knockedDown = false
     elseif line == "You are startled out of your rest!" then
         refreshTarget()
     elseif line == "You're too close." then
@@ -3945,6 +3955,10 @@ local function tick()
         return
     end
     if hunt.grindTurning and waitingForRecovery(now, hp) then return end
+    if not hunt.grindTurning and hunt.knockedDown and hunt.inScope and not hunt.lowHealthRetreat then
+        issue("stand", 2, "stand")
+        return
+    end
     local canRecoverWithoutRoom = hunt.grindTurning and hunt.inScope
         and (hunt.recovering or hp / hpMax < 0.40)
     local roomDeadline = hunt.roomReadDeadline or hunt.lookDeadline
@@ -4250,6 +4264,13 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.lootInventoryCount = nil
     hunt.swapTarget, hunt.swapTried = nil, nil
     hunt.fatigueWeaponAttempt, hunt.lyingDown = 0, false
+    hunt.knockedDown = previous and previous.knockedDown or false
+    hunt.lastPosition = tonumber(data.position)
+    if hunt.knockedDown then
+        standing, sitting, hunt.lyingDown = false, false, true
+    elseif hunt.lastPosition == 0 or hunt.lastPosition == 2 then
+        standing, sitting = hunt.lastPosition == 0, hunt.lastPosition == 2
+    end
     hunt.target, hunt.rangeCommand, hunt.lastRoundtime, hunt.mobList = nil, nil, nil, nil
     resetRoomActions()
     hunt.lastDiagnosisAt = nil
@@ -4309,6 +4330,7 @@ function hunt.recoveryState()
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
         clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
         treatingWithGroup = hunt.treatingWithGroup, finishedGroupRest = hunt.finishedGroupRest,
+        knockedDown = hunt.knockedDown,
     }
 end
 
@@ -4497,6 +4519,7 @@ local function showStatusBox(grindCommand)
         if nestRestricted() and not nestExits[hunt.room] then state, detail = "PAUSED", "Outside Beast's Nest (rooms 8452–8468)."
         elseif hunt.crowdEscape then state, detail = "WAITING", "Too many mobs without a group healer."
         elseif hunt.lowHealthRetreat then state, detail = "RECOVERING", "Low HP. Finding a clear room and healing above 85%."
+        elseif hunt.knockedDown then state, detail = "RECOVERING", "Standing after a fall."
         elseif hunt.treatingWithGroup then state, detail = "RECOVERING", "Resting with the group."
         elseif roomOccupied() then
             local party = currentParty()
@@ -4789,6 +4812,16 @@ local ok, err = pcall(function()
                 pending.lastHP = hp
             end
             local position = tonumber(data.position)
+            if position ~= nil and position ~= hunt.lastPosition then
+                hunt.lastPosition = position
+                if position == 0 then
+                    standing, sitting, hunt.lyingDown, hunt.knockedDown = true, false, false, false
+                    if hunt.lastAction == "stand" then releaseActionDelay() end
+                elseif position == 2 then
+                    standing, sitting, hunt.lyingDown = false, true, false
+                    if hunt.lastAction == "sit" then releaseActionDelay() end
+                end
+            end
             if pending and position ~= pending.position then
                 local posture = pending.kind == "posture" and pending.posture or pending.kind
                 if posture == "sit" and position == 2 then
