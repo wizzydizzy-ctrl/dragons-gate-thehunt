@@ -132,6 +132,7 @@ local settings = {
     retreatBelow = 0.33,
     fightWhileRecoveringAbove = 0.50,
     criticalFatigue = 0.10,
+    soloWalkFatigue = 0.25,
     restoreStyleAbove = 0.90,
     spellRetry = 12,      -- Minimum seconds between attempts of the same spell
     reserveWeaves = 10,
@@ -1294,6 +1295,7 @@ local function onRoomChange()
     end
     hunt.room = id
     hunt.roomTitle = nil
+    hunt.walkFatigueRecovery = false
     if hunt.lowHealthRetreat then hunt.lowHealthRetreat.noExitNotice = nil end
     hunt.inScope, hunt.readingRoom = false, false
     hunt.finishedGroupRest = false
@@ -3564,7 +3566,7 @@ local function chaseNext()
                 issue("stand", 2, "stand")
                 return true
             end
-            if ensureRighteousGlobe() then return true end
+            if hunt.recoverFatigueBeforeMoving(party) or ensureRighteousGlobe() then return true end
             pursuit.departed = true
             hunt.needsLook, hunt.lookAfter = true, 0
             move(direction, "chase")
@@ -3584,7 +3586,9 @@ local function walkNext(occupied)
     end
     if hunt.inMercenaryYard() and hunt.room and hunt.room >= 10811 and hunt.room <= 10820 then
         local direction = hunt.yardWalkDirection()
-        if direction then move(direction, "walk")
+        if direction then
+            if not occupied and hunt.recoverFatigueBeforeMoving(party) then return end
+            move(direction, "walk")
         elseif hunt.yardBlockedExits then
             hunt.yardBlockedExits = nil
             hunt.readyAt = getEpoch() + 0.5
@@ -3599,7 +3603,9 @@ local function walkNext(occupied)
         end
     end
     local direction = #choices > 0 and choices[math.random(#choices)] or fallback
-    if direction and (occupied or not ensureRighteousGlobe()) then move(direction, "walk") end
+    if direction and (occupied or not (hunt.recoverFatigueBeforeMoving(party) or ensureRighteousGlobe())) then
+        move(direction, "walk")
+    end
 end
 
 local function backOutOfCrowd(now)
@@ -3804,22 +3810,9 @@ local function recoverySpell(name, preferred, kind, now)
     return preferredSpell or best
 end
 
-local function recoverCriticalFatigue(name, profile, class, canCast, fatigue, now)
-    local _, race = characterIdentity(normalized(name), characterHud(normalized(name)))
-    local magical = profile.vigor or class == "cleric" or class == "runemage" or class == "bard"
-        or class == "forester" or race == "dragon"
-    if magical and canCast then
-        if now < hunt.nextVigor then return false end
-        local spell, waiting = recoverySpell(normalized(name), profile.vigor, "vigor", now)
-        if waiting then return true end
-        if spell then
-            hunt.nextVigor = now + settings.spellRetry
-            invokeSpell(spell, name, "vigor")
-            return true
-        end
-    end
-
-    if hunt.prayer or hunt.strengthenSucceeded or now < (hunt.nextStrengthen or 0) then return false end
+function hunt.prayStrengthen(name, fatigue, now, beforeMoving)
+    if hunt.prayer or (hunt.strengthenSucceeded and not beforeMoving)
+        or now < (hunt.nextStrengthen or 0) then return false end
     local nameKey = normalized(name)
     local state = characterHud(nameKey)
     local deity = characterDeity(nameKey, state)
@@ -3836,10 +3829,43 @@ local function recoverCriticalFatigue(name, profile, class, canCast, fatigue, no
         return true
     end
     if deity == "none" or not deity:match("^[a-z][a-z '%-]*$") then return false end
-    hunt.prayer = { deity = deity, fatigue = fatigue, deadline = now + 8 }
+    hunt.prayer = { deity = deity, fatigue = fatigue, deadline = now + 8, beforeMoving = beforeMoving }
     hunt.nextStrengthen = now + 8
     issue("pray " .. deity .. " strengthen me", 7.25, "strengthen")
     return true
+end
+
+function hunt.recoverFatigueBeforeMoving(party)
+    if hunt.grindTurning or not hunt.roomClear or (party and (party.leader or next(party.followers))) then return false end
+    local data, name = vitals()
+    local fatigue, maximum = tonumber(data.fatigue), tonumber(data.fatigue_max)
+    if not fatigue or not maximum or maximum <= 0 then return false end
+
+    local energy = fatigue / maximum
+    if not hunt.walkFatigueRecovery then
+        if energy >= settings.soloWalkFatigue then return false end
+        hunt.walkFatigueRecovery = true
+        message("Fatigue below 25%. Recovering before moving.")
+    end
+    hunt.prayStrengthen(name, fatigue, getEpoch(), true)
+    return true
+end
+
+local function recoverCriticalFatigue(name, profile, class, canCast, fatigue, now)
+    local _, race = characterIdentity(normalized(name), characterHud(normalized(name)))
+    local magical = profile.vigor or class == "cleric" or class == "runemage" or class == "bard"
+        or class == "forester" or race == "dragon"
+    if magical and canCast then
+        if now < hunt.nextVigor then return false end
+        local spell, waiting = recoverySpell(normalized(name), profile.vigor, "vigor", now)
+        if waiting then return true end
+        if spell then
+            hunt.nextVigor = now + settings.spellRetry
+            invokeSpell(spell, name, "vigor")
+            return true
+        end
+    end
+    return hunt.prayStrengthen(name, fatigue, now)
 end
 
 function hunt.observeStrengthen(line, now)
@@ -3859,7 +3885,13 @@ function hunt.observeStrengthen(line, now)
         hunt.prayer, hunt.nextStrengthen = nil, now + 0.25
         if hunt.lastAction == "strengthen" then releaseActionDelay(0.25) end
     elseif reply and normalized(reply:match("^You see a fog cover the head of (.-)%.$")) == key then
-        hunt.prayer, hunt.strengthenSucceeded = nil, true
+        hunt.strengthenSucceeded = true
+        if prayer.beforeMoving then
+            prayer.answeredAt = now
+            prayer.confirmed = true
+        else
+            hunt.prayer = nil
+        end
         if hunt.lastAction == "strengthen" then releaseActionDelay(0.25) end
     elseif line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
         hunt.prayer, hunt.nextStrengthen = nil, now + 1
@@ -4196,13 +4228,17 @@ local function tick()
     if nestRestricted() and not nestExits[hunt.room] and not hunt.lowHealthRetreat then return end
     local now = getEpoch()
     local prayer = hunt.prayer
-    if prayer and prayer.answeredAt and fatigue and fatigue > prayer.fatigue then
+    if prayer and (prayer.confirmed or (not prayer.beforeMoving and prayer.answeredAt))
+        and fatigue and fatigue > prayer.fatigue then
         hunt.prayer, hunt.strengthenSucceeded = nil, true
     elseif prayer and now >= prayer.deadline then
         hunt.prayer = nil
     end
     local energy = fatigue and fatigueMax and fatigueMax > 0 and fatigue / fatigueMax
     local lowFatigue = energy and energy < settings.criticalFatigue
+    if energy and energy > settings.soloWalkFatigue then
+        hunt.walkFatigueRecovery = false
+    end
     if energy and not lowFatigue then
         hunt.strengthenSucceeded = false
     end
@@ -4579,6 +4615,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.grindTurning = grindTurning == true
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
+    hunt.walkFatigueRecovery = previous and previous.room == hunt.room and previous.walkFatigueRecovery or false
     hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
     hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
     hunt.crowdedRooms, hunt.crowdEscape, hunt.escapeTried = {}, nil, {}
@@ -4664,6 +4701,7 @@ function hunt.recoveryState()
         room = hunt.room, allMobs = hunt.allMobs, grindTurning = hunt.grindTurning,
         readyAt = math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt),
         walk = hunt.walk, lastDirection = hunt.lastDirection, shareAll = hunt.shareAll,
+        walkFatigueRecovery = hunt.walkFatigueRecovery,
         lowHealthRetreat = hunt.lowHealthRetreat,
         finishEmergencyHealUp = hunt.finishEmergencyHealUp,
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
