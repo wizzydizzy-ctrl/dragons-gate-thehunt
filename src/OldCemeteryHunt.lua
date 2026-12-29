@@ -123,6 +123,7 @@ local settings = {
     sitBelow = 0.33,
     resumeAt = 0.80,
     emptyRoomGoal = 0.85,
+    retreatBelow = 0.33,
     weaponBelow = 0.10,
     restoreStyleAbove = 0.90,
     spellRetry = 12,      -- Minimum seconds between attempts of the same spell
@@ -1253,6 +1254,7 @@ local function onRoomChange()
         hunt.pursuit = nil
     end
     hunt.room = id
+    if hunt.lowHealthRetreat then hunt.lowHealthRetreat.noExitNotice = nil end
     if hunt.yardPractice then
         hunt.yardPractice.inventory, hunt.yardPractice.removedHeld = nil, nil
     end
@@ -1271,7 +1273,8 @@ local function onRoomTitle(title)
     onRoomChange()
     if hunt.roomTitle ~= title then resetRoomActions() end
     hunt.roomTitle = title
-    hunt.inScope = (hunt.allMobs and (not nestRestricted() or nestExits[hunt.room] ~= nil))
+    hunt.inScope = hunt.lowHealthRetreat ~= nil
+        or (hunt.allMobs and (not nestRestricted() or nestExits[hunt.room] ~= nil))
         or (not hunt.allMobs and title:lower():gsub("%.$", "") == "old cemetery")
     hunt.readingRoom, hunt.sawOtherPlayer = true, false
     hunt.playerList = nil
@@ -2802,7 +2805,8 @@ local function onOutput(line)
     elseif line:match("^You retreat %d+ UDs? to the rear!") or line:match("^You advance another %d+ UDs?!") then
         if hunt.lastAction == "range" and hunt.rankRecovery then releaseRankDelay() end
         hunt.rankRecovery = nil
-    elseif line == "You cannot move in that direction." and hunt.pendingDirection then
+    elseif (line == "You cannot move in that direction." or line:match(" blocks you from leaving!$"))
+        and hunt.pendingDirection then
         if rejectCrowdExit() then return end
         hunt.pendingDirection = nil
         if hunt.lastAction == "chase" then hunt.pursuit = nil end
@@ -3465,6 +3469,73 @@ local function treatAfterCombat(name, needsTreatment, fatigue)
     return true
 end
 
+function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied)
+    local retreat = hunt.lowHealthRetreat
+    if not retreat then return false end
+    if hunt.pendingDirection or hunt.readingRoom or hunt.lookDeadline then return true end
+    if hunt.needsLook or not hunt.inScope then
+        if now >= hunt.lookAfter then lookRoom(now) end
+        return true
+    end
+
+    if hunt.roomClear and not occupied then
+        if hp / hpMax > settings.emptyRoomGoal then
+            if treatAfterCombat(name, false, fatigue) then return true end
+            hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
+            if (nestRestricted() and not nestExits[hunt.room])
+                or (not hunt.allMobs and normalized(hunt.roomTitle):gsub("%.$", "") ~= "old cemetery") then
+                hunt.stop("Recovered outside the selected hunting area.")
+                return true
+            end
+            message("Recovered above 85% HP. Resuming the hunt.")
+            return false
+        end
+        if hunt.noTreatInjuryHP and hp >= hunt.noTreatInjuryHP then
+            if not retreat.noInjuryNotice then
+                message("The game reports no treatable injury. Waiting here to recover above 85% HP.")
+                retreat.noInjuryNotice = true
+            end
+            return true
+        end
+        hunt.noTreatInjuryHP = nil
+        treatAfterCombat(name, true, fatigue)
+        return true
+    end
+
+    if sitting == true or hunt.lyingDown then
+        issue("stand", 2, "stand")
+        return true
+    end
+
+    local best, fewest
+    local back = opposites[hunt.lastDirection]
+    local roomKey = hunt.room or hunt.roomTitle or "unknown"
+    local fromRoom = retreat.routes[roomKey] or {}
+    retreat.routes[roomKey] = fromRoom
+    for _, direction in ipairs(hunt.exits) do
+        if not hunt.escapeTried[direction] then
+            local passes = fromRoom[direction] or 0
+            local score = passes * 2 + (direction == back and 1 or 0)
+            if not fewest or score < fewest then best, fewest = direction, score end
+        end
+    end
+    if best then
+        fromRoom[best] = (fromRoom[best] or 0) + 1
+        move(best, "escape")
+    elseif #hunt.exits > 0 then
+        -- A mercenary can block the same exit on one attempt and let you pass on the next.
+        hunt.escapeTried = {}
+        hunt.readyAt = now + 0.5
+    else
+        if not retreat.noExitNotice then
+            message("No visible exit. Waiting and checking the room again.")
+            retreat.noExitNotice = true
+        end
+        hunt.needsLook, hunt.lookAfter = true, now + 2
+    end
+    return true
+end
+
 local function switchWeaponWhenTired(energy, readied)
     local low = energy and energy < settings.weaponBelow
     local attempt = hunt.fatigueWeaponAttempt
@@ -3612,7 +3683,15 @@ local function tick()
     end
 
     onRoomChange()
-    if nestRestricted() and not nestExits[hunt.room] then return end
+    if not hunt.grindTurning and hunt.inScope and hp / hpMax < settings.retreatBelow
+        and not hunt.lowHealthRetreat then
+        hunt.lowHealthRetreat = { routes = {} }
+        hunt.pursuit, hunt.recovering = nil, false
+        hunt.rankRecovery, hunt.rangeCommand = nil, nil
+        hunt.lootSwap, hunt.swapTarget = hunt.lootSwap and hunt.lootSwap.deadline and hunt.lootSwap or nil, nil
+        message("HP below 33%. Finding a room without hostile mobs to recover.")
+    end
+    if nestRestricted() and not nestExits[hunt.room] and not hunt.lowHealthRetreat then return end
     local now = getEpoch()
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
     local yardPending = hunt.yardPractice and hunt.yardPractice.pending
@@ -3661,7 +3740,10 @@ local function tick()
             message("Room view incomplete after retry. Send look or move to refresh it.")
         end
     end
-    if hunt.roomReadFailed and not canRecoverWithoutRoom then return end
+    if hunt.roomReadFailed and not canRecoverWithoutRoom then
+        if hunt.lowHealthRetreat then hunt.roomReadFailed, hunt.roomReadRetried = nil, nil
+        else return end
+    end
     if hunt.grindAction then
         if now < hunt.grindAction.deadline and hp / hpMax >= 0.40 and not hunt.recovering then return end
         hunt.grindAction = nil
@@ -3669,6 +3751,7 @@ local function tick()
     local occupied, groupmates, groupHealerPresent = roomOccupied()
     local withGroup = groupmates and next(groupmates) ~= nil
     if not withGroup and hunt.diagnosisRoster then hunt.diagnosisRoster, hunt.diagnosisJoinPending = nil, {} end
+    if hunt.lowHealthRetreat and hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied) then return end
     if not hunt.grindTurning and hunt.inScope and not hunt.needsLook and not hunt.lookDeadline
         and withGroup and not hunt.canTurn and not groupHealerPresent and hunt.livingMobCount > 3 then
         backOutOfCrowd(now)
@@ -3923,6 +4006,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
     hunt.crowdedRooms, hunt.crowdEscape, hunt.escapeTried = {}, nil, {}
+    hunt.lowHealthRetreat = previous and previous.lowHealthRetreat or nil
     hunt.pursuit = nil
     hunt.running, hunt.needsLook = true, true
     hunt.inScope, hunt.readingRoom, hunt.roomClear = false, false, false
@@ -3986,6 +4070,7 @@ function hunt.recoveryState()
         room = hunt.room, allMobs = hunt.allMobs, grindTurning = hunt.grindTurning,
         readyAt = math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt),
         walk = hunt.walk, lastDirection = hunt.lastDirection, shareAll = hunt.shareAll,
+        lowHealthRetreat = hunt.lowHealthRetreat,
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
         weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering, yardPractice = hunt.yardPractice,
@@ -4241,6 +4326,7 @@ function hunt.command(action, commandName)
         local status
         if not hunt.running then status = "Stopped."
         elseif nestRestricted() and not nestExits[hunt.room] then status = "Paused outside Beast's Nest (rooms 8452–8468)."
+        elseif hunt.lowHealthRetreat then status = "Low-HP retreat. Finding a clear room and recovering above 85%."
         elseif hunt.crowdEscape then status = "Too many living mobs without a group healer. Waiting to leave."
         elseif roomOccupied() then
             local party = currentParty()
