@@ -4475,11 +4475,9 @@ local function tick()
 
     if stance and hunt.inScope and not hunt.readingRoom and not hunt.needsLook
         and not hunt.lowHealthRetreat and not hunt.recovering then
-        local party = currentParty()
         local grouped = party and (party.leader or next(party.followers) ~= nil)
         local desired = hunt.grindTurning and "defensive"
             or (not occupied and grouped and "frenzied")
-            or (hunt.inMercenaryYard() and "defensive")
         if stance.step(desired, now) then return end
     end
 
