@@ -130,6 +130,7 @@ local settings = {
     resumeAt = 0.80,
     emptyRoomGoal = 0.85,
     retreatBelow = 0.33,
+    fightWhileRecoveringAbove = 0.50,
     criticalFatigue = 0.10,
     restoreStyleAbove = 0.90,
     spellRetry = 12,      -- Minimum seconds between attempts of the same spell
@@ -1310,6 +1311,11 @@ local function onRoomChange()
     refreshTarget()
 end
 
+function hunt.huntingRoomAllowed(title)
+    if hunt.allMobs then return not nestRestricted() or nestExits[hunt.room] ~= nil end
+    return normalized(title):gsub("%.$", "") == "old cemetery"
+end
+
 local function onRoomTitle(title)
     if hunt.lookDeadline then releaseActionDelay() end
     onRoomChange()
@@ -1318,9 +1324,7 @@ local function onRoomTitle(title)
     if hunt.yardPractice and not hunt.inMercenaryYard() then
         hunt.yardPractice.inventory, hunt.yardPractice.removedHeld = nil, nil
     end
-    hunt.inScope = hunt.lowHealthRetreat ~= nil
-        or (hunt.allMobs and (not nestRestricted() or nestExits[hunt.room] ~= nil))
-        or (not hunt.allMobs and title:lower():gsub("%.$", "") == "old cemetery")
+    hunt.inScope = hunt.lowHealthRetreat ~= nil or hunt.huntingRoomAllowed(title)
     hunt.readingRoom, hunt.sawOtherPlayer = true, false
     hunt.playerList = nil
     hunt.roomClear, hunt.roomObscured, hunt.unparsedMobList, hunt.walkPastBlocked = false, false, false, false
@@ -3996,12 +4000,21 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied)
         return true
     end
 
+    local health = hp / hpMax
+    if hunt.target and health > settings.fightWhileRecoveringAbove
+        and not occupied and hunt.huntingRoomAllowed(hunt.roomTitle) then
+        hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
+        hunt.finishEmergencyHealUp, hunt.treating = true, false
+        message("HP above 50%. Fighting here, then finishing recovery.")
+        return false
+    end
+
     if hunt.roomClear and not occupied then
-        if hp / hpMax > settings.emptyRoomGoal then
+        if health > settings.emptyRoomGoal then
             if treatAfterCombat(name, false, fatigue) then return true end
             hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
-            if (nestRestricted() and not nestExits[hunt.room])
-                or (not hunt.allMobs and normalized(hunt.roomTitle):gsub("%.$", "") ~= "old cemetery") then
+            hunt.finishEmergencyHealUp = false
+            if not hunt.huntingRoomAllowed(hunt.roomTitle) then
                 hunt.stop("Recovered outside the selected hunting area.")
                 return true
             end
@@ -4168,13 +4181,17 @@ local function tick()
     end
 
     onRoomChange()
-    if not hunt.grindTurning and hunt.inScope and hp / hpMax < settings.retreatBelow
-        and not hunt.lowHealthRetreat then
+    local health = hp / hpMax
+    local healingInterrupted = hunt.treating and hunt.target and not hunt.readingRoom and not hunt.needsLook
+        and health <= settings.fightWhileRecoveringAbove
+    if not hunt.grindTurning and hunt.inScope and not hunt.lowHealthRetreat
+        and (health < settings.retreatBelow or healingInterrupted) then
         hunt.lowHealthRetreat = { routes = {} }
         hunt.pursuit, hunt.recovering = nil, false
         hunt.rankRecovery, hunt.rangeCommand = nil, nil
         hunt.lootSwap, hunt.swapTarget = hunt.lootSwap and hunt.lootSwap.deadline and hunt.lootSwap or nil, nil
-        message("HP below 33%. Finding a room without hostile mobs to recover.")
+        message(health < settings.retreatBelow and "HP below 33%. Finding a room without hostile mobs to recover."
+            or "A hostile mob interrupted treatment at 50% HP or less. Finding a clear room to recover.")
     end
     if nestRestricted() and not nestExits[hunt.room] and not hunt.lowHealthRetreat then return end
     local now = getEpoch()
@@ -4328,7 +4345,7 @@ local function tick()
         end
         return
     end
-    local health = hp / hpMax
+    health = hp / hpMax
     local canCast = data.weapon_readied == false
     local nameKey = normalized(name)
     local profile = characterProfile(nameKey)
@@ -4391,8 +4408,9 @@ local function tick()
     end
     if restWithGroup(name, hp, hpMax, fatigue) then return end
     local groupHealer = not grindTurning and profile.groupHealer and cleric and withGroup
-    local needsRoomTreat = not grindTurning and hunt.healUpEnabled and hunt.roomClear
-        and not hunt.treatingWithGroup and not hunt.finishedGroupRest
+    if hunt.roomClear and health > settings.emptyRoomGoal then hunt.finishEmergencyHealUp = false end
+    local needsRoomTreat = not grindTurning and hunt.roomClear and not hunt.treatingWithGroup
+        and (hunt.finishEmergencyHealUp or (hunt.healUpEnabled and not hunt.finishedGroupRest))
         and health <= settings.emptyRoomGoal and not hunt.noTreatInjuryHP
     if not grindTurning and not lowFatigue and restoreFatigueStyle(energy, data.weapon_readied) then return end
     if not grindTurning and not groupHealer and (not isDragon or hunt.target) then
@@ -4565,6 +4583,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
     hunt.crowdedRooms, hunt.crowdEscape, hunt.escapeTried = {}, nil, {}
     hunt.lowHealthRetreat = previous and previous.lowHealthRetreat or nil
+    hunt.finishEmergencyHealUp = previous and previous.finishEmergencyHealUp or false
     hunt.pursuit = nil
     hunt.running, hunt.needsLook = true, true
     hunt.inScope, hunt.readingRoom, hunt.roomClear = false, false, false
@@ -4615,6 +4634,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         hunt.shareAll, hunt.namedHealer = previous.shareAll, previous.namedHealer
         if previous.room == hunt.room then
             hunt.sharedRoom = previous.sharedRoom
+            hunt.treating = previous.treating or false
             hunt.treatingWithGroup, hunt.finishedGroupRest = previous.treatingWithGroup, previous.finishedGroupRest
             hunt.pickupRequest, hunt.containerWork = previous.pickupRequest, previous.containerWork
             hunt.lootSwap, hunt.swapTried, hunt.swapTarget = previous.lootSwap, previous.swapTried, previous.swapTarget
@@ -4645,6 +4665,7 @@ function hunt.recoveryState()
         readyAt = math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt),
         walk = hunt.walk, lastDirection = hunt.lastDirection, shareAll = hunt.shareAll,
         lowHealthRetreat = hunt.lowHealthRetreat,
+        finishEmergencyHealUp = hunt.finishEmergencyHealUp,
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
         weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering, yardPractice = hunt.yardPractice,
@@ -4654,6 +4675,7 @@ function hunt.recoveryState()
         strippedCorpses = hunt.strippedCorpses,
         snarlingCorpses = hunt.snarlingCorpses,
         clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
+        treating = hunt.treating,
         treatingWithGroup = hunt.treatingWithGroup, finishedGroupRest = hunt.finishedGroupRest,
         treatReply = hunt.treatReply,
         knockedDown = hunt.knockedDown,
