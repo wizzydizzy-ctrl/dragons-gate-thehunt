@@ -997,6 +997,9 @@ local function issue(command, delay, kind, key)
         hunt.pendingRecovery = { kind = kind, hpBefore = tonumber(data.hp), position = tonumber(data.position),
             deadline = now + settings.recoveryReplyTimeout }
     end
+    if kind == "treat" then
+        hunt.treatReply = { deadline = now + settings.recoveryReplyTimeout }
+    end
     if kind == "attack" or kind == "turn" or kind == "range" then
         hunt.combatRequest = { identity = key, target = hunt.target, awaiting = true }
     end
@@ -2885,6 +2888,18 @@ local function onOutput(line)
     hunt.observeStrengthen(line, now)
     observeGroupDamage(line)
     local delay = tonumber(line:match("^%[([%d.]+) sec%. delay%]$"))
+    local treatment = hunt.treatReply
+    if treatment then
+        if line == "You tend your wounds." then
+            treatment.began = true
+        elseif (treatment.began and delay) or line == "Target is not injured."
+            or line == "Target must be sitting or lying upon the ground to be healed."
+            or line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
+            hunt.treatReply = nil
+        elseif delay then
+            treatment.deadline = math.max(treatment.deadline, now + delay + settings.recoveryReplyTimeout)
+        end
+    end
     if hunt.grindTurning then
         observeRecovery(line, delay)
         observeGrindAction(line, delay)
@@ -3137,7 +3152,7 @@ local function onOutput(line)
         hunt.noTreatInjuryHP = tonumber(data.hp)
         releaseActionDelay()
     elseif line == "Target must be sitting or lying upon the ground to be healed."
-        and hunt.lastAction == "treat" and hunt.treating then
+        and hunt.lastAction == "treat" and (hunt.treating or hunt.treatingWithGroup) then
         sitting, standing, hunt.lyingDown = false, true, false
         releaseActionDelay()
     elseif line:match("^Whoa!%s+You attempt to step back and almost trip!$") and hunt.rangeReply then
@@ -4188,6 +4203,12 @@ local function tick()
         hunt.strengthenSucceeded = false
     end
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
+    if hunt.treatReply then
+        if now >= hunt.treatReply.deadline then
+            hunt.stop("No reply to treat. TheHunt stopped to avoid adding to the server queue.")
+        end
+        return
+    end
     local yardPending = hunt.yardPractice and hunt.yardPractice.pending
     if yardPending then
         if now >= yardPending.deadline then hunt.stop("Weapon practice timed out waiting for " .. yardPending.kind .. ".") end
@@ -4571,6 +4592,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.recovering, hunt.clericVigorActive, hunt.treating = false, false, false
     hunt.treatingWithGroup, hunt.finishedGroupRest = false, false
     hunt.noTreatInjuryHP = nil
+    hunt.treatReply = previous and previous.treatReply or nil
     hunt.pendingRecovery, hunt.recoveryHealth = nil, nil
     hunt.recoveryQueueReply, hunt.recoveryResetUsed = nil, false
     hunt.gearInventoryFull = previous and previous.gearInventoryFull or false
@@ -4649,6 +4671,7 @@ function hunt.recoveryState()
         externalStrips = hunt.externalStrips,
         clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
         treatingWithGroup = hunt.treatingWithGroup, finishedGroupRest = hunt.finishedGroupRest,
+        treatReply = hunt.treatReply,
         knockedDown = hunt.knockedDown,
         prayer = hunt.prayer, nextStrengthen = hunt.nextStrengthen, strengthenSucceeded = hunt.strengthenSucceeded,
     }
