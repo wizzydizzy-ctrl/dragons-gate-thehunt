@@ -1627,7 +1627,10 @@ end
 local function groundLootKeyword(name)
     if name:match("%f[%a]coins?$") then return "coin" end
     if name:match("^quiver of ") then return "quiver" end
-    return groundLootKeywords[name] or objectKeywords[name] or name:match("%f[%a]([a-z][a-z0-9'-]*)$")
+    local row = itemSelectors[name]
+    local observed = row and row.ground and row.ground[1]
+    local lastWord = name:match("%f[%a]([a-z][a-z0-9'-]*)$")
+    return observed or groundLootKeywords[name] or objectKeywords[name] or lastWord
 end
 
 local function lootKeyword(name, anyDrop)
@@ -1665,9 +1668,12 @@ end
 
 local function chooseLootWord(name, keyword)
     local misses = hunt.lootMisses[name] or {}
+    local row = itemSelectors[name]
+    local knownMisses = row and row.groundMisses
     if misses.exhausted then return end
     local function usable(word, unique)
-        if not word or #word < 2 or misses[word] or excludedLootWords[word] then return false end
+        if not word or #word < 2 or misses[word] or (knownMisses and knownMisses[word])
+            or excludedLootWords[word] then return false end
         if sharedLootWords and sharedLootWords.rejected and sharedLootWords.rejected("pickup", name, word) then return false end
         for _, item in ipairs(hunt.groundGear) do
             if item ~= name and (unique or isFoodOrDrink(item)
@@ -1680,7 +1686,6 @@ local function chooseLootWord(name, keyword)
     if type(learned) == "string" and learned:match("^[a-z][a-z0-9'-]+$")
         and usable(learned, learned ~= keyword) then return learned end
     if usable(keyword, false) then return keyword end
-    local row = itemSelectors[name]
     for _, word in ipairs(row and row.ground or {}) do
         if name:find(word, 1, true) and usable(word, true) then
             for fullWord in name:gmatch("[a-z][a-z0-9'-]*") do
