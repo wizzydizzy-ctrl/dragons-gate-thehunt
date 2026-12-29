@@ -1000,8 +1000,8 @@ local function issue(command, delay, kind, key)
         hunt.pendingRecovery = { kind = kind, hpBefore = tonumber(data.hp), position = tonumber(data.position),
             deadline = now + settings.recoveryReplyTimeout }
     end
-    if kind == "treat" then
-        hunt.treatReply = { deadline = now + settings.recoveryReplyTimeout }
+    if kind == "treat" or (kind == "lay hands" and not hunt.grindTurning) then
+        hunt.treatReply = { kind = kind, deadline = now + settings.recoveryReplyTimeout }
     end
     if kind == "attack" or kind == "turn" or kind == "range" then
         hunt.combatRequest = { identity = key, target = hunt.target, awaiting = true }
@@ -2915,11 +2915,13 @@ local function onOutput(line)
     observeGroupPosture(line)
     observeDefense(line, now)
     hunt.observeStrengthen(line, now)
+    hunt.observeFatigueRecovery(line, now)
     observeGroupDamage(line)
     local delay = tonumber(line:match("^%[([%d.]+) sec%. delay%]$"))
     local treatment = hunt.treatReply
     if treatment then
-        if line == "You tend your wounds." then
+        if (treatment.kind == "lay hands" and line == "You place your hands upon your chest and pray for a moment.")
+            or (treatment.kind ~= "lay hands" and line == "You tend your wounds.") then
             treatment.began = true
         elseif (treatment.began and delay) or line == "Target is not injured."
             or line == "Target must be sitting or lying upon the ground to be healed."
@@ -3170,10 +3172,12 @@ local function onOutput(line)
     if line == "You must stand up first!" or line == "You sit down."
         or line == "You sit up." or line == "You are already seated!" or line == "You are seated." then
         standing, sitting = false, true
+        hunt.fatigueResting = false
         hunt.lyingDown = false
         if hunt.lastAction == "sit" and line ~= "You must stand up first!" then releaseActionDelay() end
     elseif line == "You stand up." or line == "You are already standing!" then
         standing, sitting = true, false
+        hunt.fatigueResting = false
         hunt.lyingDown, hunt.knockedDown = false, false
         if hunt.lastAction == "stand" then releaseActionDelay() end
     elseif line == "Target is not injured." and hunt.lastAction == "treat"
@@ -3563,11 +3567,12 @@ local function chaseNext()
 
     for _, direction in ipairs(hunt.exits) do
         if direction == pursuit.direction and canUseExit(direction) then
+            if hunt.recoverFatigueBeforeMoving(party) then return true end
             if sitting == true or hunt.lyingDown then
                 issue("stand", 2, "stand")
                 return true
             end
-            if hunt.recoverFatigueBeforeMoving(party) or ensureRighteousGlobe() then return true end
+            if ensureRighteousGlobe() then return true end
             pursuit.departed = true
             hunt.needsLook, hunt.lookAfter = true, 0
             move(direction, "chase")
@@ -3581,15 +3586,18 @@ local function walkNext(occupied)
     if not hunt.walk or (not occupied and not hunt.roomClear and not hunt.walkPastBlocked) or #hunt.exits == 0 then return end
     local party = currentParty()
     if (party and party.leader) or seatedGroupmate() then return end
-    if sitting == true or hunt.lyingDown then
-        if not occupied then issue("stand", 2, "stand") end
-        return
+    local function walk(direction, prepareGlobe)
+        if not occupied and hunt.recoverFatigueBeforeMoving(party) then return end
+        if sitting == true or hunt.lyingDown then
+            if not occupied then issue("stand", 2, "stand") end
+        elseif occupied or not prepareGlobe or not ensureRighteousGlobe() then
+            move(direction, "walk")
+        end
     end
     if hunt.inMercenaryYard() and hunt.room and hunt.room >= 10811 and hunt.room <= 10820 then
         local direction = hunt.yardWalkDirection()
         if direction then
-            if not occupied and hunt.recoverFatigueBeforeMoving(party) then return end
-            move(direction, "walk")
+            walk(direction, false)
         elseif hunt.yardBlockedExits then
             hunt.yardBlockedExits = nil
             hunt.readyAt = getEpoch() + 0.5
@@ -3604,9 +3612,7 @@ local function walkNext(occupied)
         end
     end
     local direction = #choices > 0 and choices[math.random(#choices)] or fallback
-    if direction and (occupied or not (hunt.recoverFatigueBeforeMoving(party) or ensureRighteousGlobe())) then
-        move(direction, "walk")
-    end
+    if direction then walk(direction, true) end
 end
 
 local function backOutOfCrowd(now)
@@ -3836,6 +3842,91 @@ function hunt.prayStrengthen(name, fatigue, now, repeatUntilRecovered)
     return true
 end
 
+function hunt.observeFatigueRecovery(line, now)
+    if line == "You settle in to rest." or line == "You are already resting." then
+        hunt.fatigueResting, hunt.fatigueRestRequest = true, nil
+        standing, sitting, hunt.lyingDown = false, false, true
+    elseif line == "You stir from your rest." then
+        hunt.fatigueResting, hunt.fatigueRestRequest = false, nil
+    end
+
+    if hunt.psiVigorReply then
+        local response = line:lower()
+        if line:match("^You expend %d+ psi points?%.$") then
+            hunt.psiVigorReply = nil
+        elseif response:match("^you .-not enough ") or response:match("^you do not have enough ")
+            or response:match("^you don't have enough ") or response:match("^you lack ")
+            or response:match("^you do not know .-") or response:match("^you don't know .-")
+            or response:match("^you .-cannot .-") or response:match("^you can't .-")
+            or response:match("^%* type%-ahead queue full") or line == "** Command Queue Cleared." then
+            hunt.psiVigorReply, hunt.psiVigorRetry = nil, now + 20
+            if hunt.lastAction == "vigor" then releaseActionDelay() end
+        end
+    end
+
+    local list = hunt.psiPowerRequest
+    if not list then return end
+    if line:match("^Code%s+Name%s+Code%s+Name") then
+        list.reading = true
+    elseif list.reading and line:lower():match("%f[%w]vigor%s+vigor self%f[%W]") then
+        list.hasVigor = true
+    elseif list.reading and (line == ">" or line:match("^%[%d+%].* hp, .* ftg >$")) then
+        hunt.psiVigorKnown = list.hasVigor == true
+        hunt.nextPsiPowerCheck = now + 120
+        hunt.psiPowerRequest = nil
+        if hunt.lastAction == "psi powers" then releaseActionDelay() end
+    end
+end
+
+function hunt.recoverFatigue(name, fatigue, canCast, now, repeatUntilRecovered)
+    local nameKey = normalized(name)
+    local profile, class, race = characterProfile(nameKey)
+    local psionic = class == "psion" or race == "psycian" or race == "psychian"
+    local runicVigor = profile.vigor or class == "cleric" or class == "runemage"
+        or class == "bard" or class == "forester" or race == "dragon"
+    if class == "psion" or (psionic and not runicVigor) then
+        if hunt.psiVigorReply then
+            if now < hunt.psiVigorReply then return true end
+            hunt.psiVigorReply, hunt.psiVigorRetry = nil, now + 20
+        end
+        if hunt.psiPowerRequest and now < hunt.psiPowerRequest.deadline then return true end
+        if now >= (hunt.nextPsiPowerCheck or 0) then
+            hunt.nextPsiPowerCheck = now + 30
+            hunt.psiPowerRequest = { deadline = now + settings.roomReplyTimeout }
+            issue("info psion", 1.25, "psi powers")
+            return true
+        end
+        local data = vitals()
+        if hunt.psiVigorKnown and (tonumber(data.psi) or 0) > 0 and now >= (hunt.psiVigorRetry or 0) then
+            if now < hunt.nextVigor then return repeatUntilRecovered == true end
+            hunt.nextVigor = now + settings.spellRetry
+            hunt.psiVigorReply = now + settings.combatReplyTimeout
+            issue("psi vigor", 7.25, "vigor")
+            return true
+        end
+    elseif runicVigor then
+        if canCast then
+            if now < hunt.nextVigor then return repeatUntilRecovered == true end
+            local spell, waiting = recoverySpell(nameKey, profile.vigor, "vigor", now)
+            if waiting then return true end
+            if spell then
+                hunt.nextVigor = now + settings.spellRetry
+                invokeSpell(spell, name, "vigor")
+                return true
+            end
+        end
+    elseif class ~= "" then
+        return hunt.prayStrengthen(name, fatigue, now, repeatUntilRecovered)
+    end
+
+    if not hunt.roomClear then return false end
+    if not hunt.fatigueResting and now >= (hunt.fatigueRestRequest or 0) then
+        hunt.fatigueRestRequest = now + settings.roomReplyTimeout
+        issue("rest", 1.25, "rest fatigue")
+    end
+    return true
+end
+
 function hunt.recoverFatigueBeforeMoving(party)
     if hunt.grindTurning or not hunt.roomClear or (party and (party.leader or next(party.followers))) then return false end
     local data, name = vitals()
@@ -3848,25 +3939,8 @@ function hunt.recoverFatigueBeforeMoving(party)
         hunt.walkFatigueRecovery = true
         message("Fatigue below 25%. Recovering before moving.")
     end
-    hunt.prayStrengthen(name, fatigue, getEpoch(), true)
+    hunt.recoverFatigue(name, fatigue, data.weapon_readied == false, getEpoch(), true)
     return true
-end
-
-local function recoverCriticalFatigue(name, profile, class, canCast, fatigue, now)
-    local _, race = characterIdentity(normalized(name), characterHud(normalized(name)))
-    local magical = profile.vigor or class == "cleric" or class == "runemage" or class == "bard"
-        or class == "forester" or race == "dragon"
-    if magical and canCast then
-        if now < hunt.nextVigor then return false end
-        local spell, waiting = recoverySpell(normalized(name), profile.vigor, "vigor", now)
-        if waiting then return true end
-        if spell then
-            hunt.nextVigor = now + settings.spellRetry
-            invokeSpell(spell, name, "vigor")
-            return true
-        end
-    end
-    return hunt.prayStrengthen(name, fatigue, now)
 end
 
 function hunt.observeStrengthen(line, now)
@@ -3968,6 +4042,17 @@ local function careForGroup(groupmates, name, profile, canCast, now)
     return false
 end
 
+function hunt.healUpAction(name, fatigue)
+    local _, class, _, path = characterProfile(normalized(name))
+    if sitting ~= true then
+        issue("sit", 2, "sit")
+    elseif class == "cleric" and path == "cleric/heart" then
+        issue("lay hands on " .. name, 5.5, "lay hands")
+    elseif not fatigue or fatigue > 0 then
+        issue("treat " .. name, 7.25, "treat")
+    end
+end
+
 local function treatAfterCombat(name, needsTreatment, fatigue)
     if not hunt.roomClear or not needsTreatment then
         if hunt.treating then
@@ -3978,14 +4063,10 @@ local function treatAfterCombat(name, needsTreatment, fatigue)
     end
 
     if not hunt.treating then
-        message("Room clear. Treating until HP is above 85%.")
+        message("Room clear. Healing until HP is above 85%.")
     end
     hunt.treating = true
-    if sitting ~= true then
-        issue("sit", 2, "sit")
-    elseif not fatigue or fatigue > 0 then
-        issue("treat " .. name, 7.25, "treat")
-    end
+    hunt.healUpAction(name, fatigue)
     return true
 end
 
@@ -3997,7 +4078,7 @@ local function restWithGroup(name, hp, hpMax, fatigue)
         if not hunt.treatingWithGroup then
             hunt.treatingWithGroup, hunt.treating, hunt.finishedGroupRest = true, false, false
             if hp < hpMax and not hunt.noTreatInjuryHP then
-                message(resting .. " is resting. Treating to full HP while the group rests.")
+                message(resting .. " is resting. Healing to full HP while the group rests.")
             end
         end
         if hp >= hpMax or hunt.noTreatInjuryHP then
@@ -4005,11 +4086,8 @@ local function restWithGroup(name, hp, hpMax, fatigue)
                 issue("stand", 2, "stand")
                 return true
             end
-        elseif sitting ~= true then
-            issue("sit", 2, "sit")
-            return true
-        elseif not fatigue or fatigue > 0 then
-            issue("treat " .. name, 7.25, "treat")
+        else
+            hunt.healUpAction(name, fatigue)
             return true
         end
     elseif hunt.treatingWithGroup then
@@ -4188,10 +4266,10 @@ local function attackNext(readied, fatigue, now)
     if verb == "claw" then
         if not fatigue then return end
         if fatigue < settings.clawFatigueMinimum then
-            hunt.prayStrengthen(hunt.character, fatigue, now, true)
+            hunt.recoverFatigue(hunt.character, fatigue, readied == false, now, true)
             return
         end
-        if hunt.prayer then return end
+        if hunt.prayer or (hunt.psiVigorReply and now < hunt.psiVigorReply) then return end
     end
 
     -- Match the player profile's missile setup while keeping both sends paced.
@@ -4254,7 +4332,7 @@ local function tick()
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
     if hunt.treatReply then
         if now >= hunt.treatReply.deadline then
-            hunt.stop("No reply to treat. TheHunt stopped to avoid adding to the server queue.")
+            hunt.stop("No reply to " .. (hunt.treatReply.kind or "treat") .. ". TheHunt stopped to avoid adding to the server queue.")
         end
         return
     end
@@ -4408,7 +4486,7 @@ local function tick()
     if not grindTurning and hunt.inScope and not healingUrgently then
         if hunt.prayer then return end
         if lowFatigue and not clawNeedsFatigue
-            and recoverCriticalFatigue(name, profile, currentClass(name), canCast, fatigue, now) then return end
+            and hunt.recoverFatigue(name, fatigue, canCast, now) then return end
     end
 
     if hunt.diagnosis and now >= hunt.diagnosis.deadline then hunt.diagnosis = nil end
@@ -4661,6 +4739,14 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.lastDiagnosisAt = nil
     hunt.diagnosisRoster, hunt.diagnosisJoinPending = nil, {}
     hunt.nextHeal, hunt.nextVigor = 0, 0
+    hunt.fatigueResting = previous and previous.fatigueResting or false
+    if hunt.fatigueResting then standing, sitting, hunt.lyingDown = false, false, true end
+    hunt.fatigueRestRequest = nil
+    hunt.psiVigorKnown = previous and previous.psiVigorKnown
+    hunt.nextPsiPowerCheck = previous and previous.nextPsiPowerCheck or 0
+    hunt.psiPowerRequest = nil
+    hunt.psiVigorReply = previous and previous.psiVigorReply
+    hunt.psiVigorRetry = previous and previous.psiVigorRetry
     hunt.prayer = previous and previous.prayer or nil
     hunt.nextStrengthen = previous and previous.nextStrengthen or 0
     hunt.strengthenSucceeded = previous and previous.strengthenSucceeded or false
@@ -4728,6 +4814,9 @@ function hunt.recoveryState()
         treating = hunt.treating,
         treatingWithGroup = hunt.treatingWithGroup, finishedGroupRest = hunt.finishedGroupRest,
         treatReply = hunt.treatReply,
+        fatigueResting = hunt.fatigueResting,
+        psiVigorKnown = hunt.psiVigorKnown, nextPsiPowerCheck = hunt.nextPsiPowerCheck,
+        psiVigorReply = hunt.psiVigorReply, psiVigorRetry = hunt.psiVigorRetry,
         knockedDown = hunt.knockedDown,
         prayer = hunt.prayer, nextStrengthen = hunt.nextStrengthen, strengthenSucceeded = hunt.strengthenSucceeded,
     }
