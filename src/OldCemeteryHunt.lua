@@ -131,7 +131,7 @@ local settings = {
     sitBelow = 0.33,
     resumeAt = 0.80,
     emptyRoomGoal = 0.85,
-    retreatBelow = 0.33,
+    retreatAtHP = 50,
     fightWhileRecoveringAbove = 0.50,
     criticalFatigue = 0.10,
     soloWalkFatigue = 0.25,
@@ -4089,7 +4089,7 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
 
     if retreat.monLimit and not retreat.reachedClearRoom
         and (not hunt.monLimitEnabled or (hunt.room == retreat.origin and not overMonsterLimit))
-        and health >= settings.retreatBelow then
+        and hp > settings.retreatAtHP then
         hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
         return false
     end
@@ -4133,7 +4133,7 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
     end
 
     local party = currentParty()
-    if retreat.monLimit and health >= settings.retreatBelow
+    if retreat.monLimit and hp > settings.retreatAtHP
         and ((party and party.leader) or seatedGroupmate()) then return true end
 
     if not occupied and lootNext(now, true) then return true end
@@ -4293,12 +4293,12 @@ local function tick()
     local healingInterrupted = hunt.treating and hunt.target and not hunt.readingRoom and not hunt.needsLook
         and health <= settings.fightWhileRecoveringAbove
     if not hunt.grindTurning and hunt.inScope and not hunt.lowHealthRetreat
-        and (health < settings.retreatBelow or healingInterrupted) then
+        and (hp <= settings.retreatAtHP or healingInterrupted) then
         hunt.lowHealthRetreat = { routes = {} }
         hunt.pursuit, hunt.recovering = nil, false
         hunt.rankRecovery, hunt.rangeCommand = nil, nil
         hunt.lootSwap, hunt.swapTarget = hunt.lootSwap and hunt.lootSwap.deadline and hunt.lootSwap or nil, nil
-        message(health < settings.retreatBelow and "HP below 33%. Finishing enabled loot before leaving to heal."
+        message(hp <= settings.retreatAtHP and ("HP at %d or less. Finishing enabled loot before leaving to heal."):format(settings.retreatAtHP)
             or "A hostile mob interrupted treatment at 50% HP or less. Finding a clear room to recover.")
     end
     local now = getEpoch()
@@ -4429,7 +4429,8 @@ local function tick()
         message(("%d living mobs exceeds your limit of %d. Finishing enabled loot before leaving to heal.")
             :format(hunt.livingMobCount, hunt.monLimit))
     end
-    if hunt.lowHealthRetreat and hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMonsterLimit) then return end
+    if hunt.lowHealthRetreat
+        and hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMonsterLimit) then return end
     if not hunt.grindTurning and not following and hunt.inScope and not hunt.needsLook and not hunt.lookDeadline
         and not hunt.monLimitEnabled and withGroup and not hunt.canTurn and not groupHealerPresent and hunt.livingMobCount > 3 then
         backOutOfCrowd()
