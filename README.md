@@ -57,7 +57,7 @@ thehunt rollback
 
 Common switches include `thehunt turn`, `thehunt walking`, `thehunt monlimit`, `thehunt group`, `thehunt share`, `thehunt loot coins`, `thehunt loot items`, and `thehunt strip`. Run a switch by itself to toggle it or add `on` or `off`. Use `thehunt targets undead|living|both` to set which targets to engage.
 
-TheHunt switches eligible characters to Frenzied when hunting with a confirmed group. Solo hunts, including in the Mercenary Yard, use your selected stance. The status box shows stance eligibility and the current stance.
+Set your hunting stance with `thehunt stance frenzied`, `thehunt stance aggressive`, `thehunt stance normal`, `thehunt stance careful`, or `thehunt stance defensive`. Short forms such as `fren`, `agg`, `norm`, `care`, and `def` work too. The setting applies to eligible characters in both solo and group hunts and is saved by race and class. `thehunt stance auto` uses your current stance solo and switches to Frenzied in a confirmed group. `thehunt status` shows your saved hunting stance, current stance, and eligibility.
 
 ## What it does not do
 

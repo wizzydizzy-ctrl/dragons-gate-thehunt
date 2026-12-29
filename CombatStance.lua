@@ -40,6 +40,23 @@ end
 
 local stance = {}
 
+function stance.resolve(word)
+    if word == "auto" or names[word] then return word end
+    if word == "" then return end
+    local match
+    for key in pairs(names) do
+        if key:sub(1, #word) == word then
+            if match then return end
+            match = key
+        end
+    end
+    return match
+end
+
+function stance.label(value)
+    return names[value] or "Auto"
+end
+
 function stance.observe(raw)
     local text = raw:match("^[%s%c]*(.-)[%s%c]*$"):lower()
     local recognized = text:match("^attack strategy set to:%s*(%a+)")
@@ -69,7 +86,7 @@ function stance.observe(raw)
 end
 
 function stance.step(wanted, now)
-    if not wanted then return false end
+    if not names[wanted] then return false end
     local state, class, name = character()
     if not state or stateAllowed(state, class) ~= true then return false end
     if state.pending then

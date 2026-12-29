@@ -3,6 +3,7 @@
 -- thehunt status      Show the current target or recovery state.
 -- thehunt stop        Stop the hunt.
 -- thehunt walking     Toggle random walking. Add on or off to set it explicitly.
+-- thehunt stance NAME Choose a hunting stance. Accepts prefixes such as fren or agg.
 -- thehunt monlimit on|off Set the monster-count retreat toggle.
 -- thehunt monlimit NUMBER Set the maximum number of living monsters to fight.
 -- thehunt healer NAME|off Identify a group healer whose class is hidden by their title.
@@ -108,6 +109,7 @@ local hunt = { events = {}, paused = {}, wsetMode = savedWset, wsetWeaponType = 
     grindGroupEnabled = previousHunt and previousHunt.grindGroupEnabled == true or false,
     monLimitEnabled = previousHunt and previousHunt.monLimitEnabled == true or false,
     monLimit = previousHunt and previousHunt.monLimit or 3,
+    huntStance = previousHunt and previousHunt.huntStance or "auto",
     namedHealer = previousHunt and previousHunt.namedHealer,
     lootEnabled = not previousHunt or previousHunt.lootEnabled ~= false,
     grindAttackEnabled = not previousHunt or previousHunt.grindAttackEnabled ~= false,
@@ -4475,9 +4477,16 @@ local function tick()
 
     if stance and hunt.inScope and not hunt.readingRoom and not hunt.needsLook
         and not hunt.lowHealthRetreat and not hunt.recovering then
-        local grouped = party and (party.leader or next(party.followers) ~= nil)
-        local desired = hunt.grindTurning and "defensive"
-            or (not occupied and grouped and "frenzied")
+        local desired
+        if hunt.grindTurning then
+            desired = "defensive"
+        elseif not occupied then
+            if hunt.huntStance ~= "auto" then
+                desired = hunt.huntStance
+            elseif party and (party.leader or next(party.followers)) then
+                desired = "frenzied"
+            end
+        end
         if stance.step(desired, now) then return end
     end
 
@@ -5049,6 +5058,7 @@ local function showStatusBox(grindCommand)
         local current, eligible = stance.status()
         rows[#rows + 1] = { "Stance eligible", eligible }
         rows[#rows + 1] = { "Combat stance", current }
+        if not grindCommand then rows[#rows + 1] = { "Hunting stance", stance.label(hunt.huntStance) } end
     end
     if grindCommand then
         rows[#rows + 1] = { "Attacking", hunt.grindAttackEnabled }
@@ -5107,6 +5117,7 @@ function hunt.command(action, commandName)
             message("thehunt toggles the session. Explicit commands: start, stop, status, help.\n"
                 .. "Toggles: turn, walking, monlimit, group, share, loot, loot coins, loot items, strip, healup. Add on or off to set a toggle.\n"
                 .. "Use thehunt monlimit NUMBER to set the maximum living monsters.\n"
+                .. "Use thehunt stance auto|normal|aggressive|frenzied|careful|defensive. Short names work too.\n"
                 .. "Other commands: targets undead|living|both, healer NAME|off, share NAME, wset.")
         end
     elseif grindCommand and action == "start" then
@@ -5139,6 +5150,16 @@ function hunt.command(action, commandName)
             setHuntToggle(toggle, enabled)
         end
         message(toggle.status(), grindCommand and "GrindTurning" or "TheHunt")
+    elseif command == "stance" and stance then
+        if value ~= "" and value ~= "status" then
+            local selected = stance.resolve(value)
+            if not selected then
+                message("Use thehunt stance auto, normal, aggressive, frenzied, careful, or defensive.")
+                return
+            end
+            hunt.huntStance = selected
+        end
+        message("Hunting stance: " .. stance.label(hunt.huntStance) .. ".")
     elseif command == "monlimit" then
         local limit = value:match("^%d+$") and tonumber(value)
         if limit and limit <= 9999 then
