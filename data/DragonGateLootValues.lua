@@ -170,4 +170,6 @@ return {
     ["worn leather money belt"] = { cost = 57, kind = 39 },
     ["yellow suede chamois gloves"] = { cost = 53, kind = 28 },
     ["yellowed yellowed fungus"] = { cost = 50, kind = 17 },
+    ["strange glass monocle"] = { cost = 34, kind = 4 },
+    ["wooden tree branch"] = { cost = 36, kind = 23 },
 }

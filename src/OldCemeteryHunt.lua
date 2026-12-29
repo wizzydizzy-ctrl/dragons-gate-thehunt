@@ -1685,6 +1685,9 @@ local function chooseLootWord(name, keyword)
     local learned = learnedLootKeywords[name]
     if type(learned) == "string" and learned:match("^[a-z][a-z0-9'-]+$")
         and usable(learned, learned ~= keyword) then return learned end
+    for _, word in ipairs(row and row.groundExact or {}) do
+        if usable(word, word ~= keyword) then return word end
+    end
     if usable(keyword, false) then return keyword end
     for _, word in ipairs(row and row.ground or {}) do
         if name:find(word, 1, true) and usable(word, true) then
