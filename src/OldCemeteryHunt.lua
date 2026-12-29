@@ -3282,6 +3282,13 @@ local function lookRoom(now)
     issue("look", 1, "look")
 end
 
+function hunt.pickupStripCoins()
+    if not (hunt.coinsEnabled and hunt.confirmedStripLoot and hunt.loot.coin) then return false end
+    hunt.confirmedStripLoot, hunt.loot.coin, hunt.pickupTried.coin = nil, nil, true
+    sendGroundPickup("coin", "coin")
+    return true
+end
+
 local function stripCorpse()
     local corpse = hunt.corpse
     hunt.corpse = nil
@@ -3432,9 +3439,10 @@ local function tryLootSwap(now, target)
     return true
 end
 
-local function lootNext(now)
-    if hunt.containerWork and lootOrkContainer(now) then return true end
+local function lootNext(now, stripFirst)
+    if not stripFirst and hunt.containerWork and lootOrkContainer(now) then return true end
     if hunt.stripEnabled and hunt.corpse then stripCorpse(); return true end
+    if stripFirst and hunt.containerWork and lootOrkContainer(now) then return true end
     if not hunt.lootEnabled then return false end
 
     local function pick(keyword, item, word)
@@ -4071,12 +4079,14 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
     local retreat = hunt.lowHealthRetreat
     if not retreat then return false end
     if hunt.pendingDirection or hunt.readingRoom or hunt.lookDeadline then return true end
+    local health = hp / hpMax
+    if not occupied and hunt.inScope and hunt.needsLook and sitting ~= true and not hunt.lyingDown
+        and hunt.pickupStripCoins() then return true end
     if hunt.needsLook or not hunt.inScope then
         if now >= hunt.lookAfter then lookRoom(now) end
         return true
     end
 
-    local health = hp / hpMax
     if retreat.monLimit and not retreat.reachedClearRoom
         and (not hunt.monLimitEnabled or (hunt.room == retreat.origin and not overMonsterLimit))
         and health >= settings.retreatBelow then
@@ -4125,6 +4135,8 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
     local party = currentParty()
     if retreat.monLimit and health >= settings.retreatBelow
         and ((party and party.leader) or seatedGroupmate()) then return true end
+
+    if not occupied and lootNext(now, true) then return true end
 
     local best, fewest
     local back = opposites[hunt.lastDirection]
@@ -4286,7 +4298,7 @@ local function tick()
         hunt.pursuit, hunt.recovering = nil, false
         hunt.rankRecovery, hunt.rangeCommand = nil, nil
         hunt.lootSwap, hunt.swapTarget = hunt.lootSwap and hunt.lootSwap.deadline and hunt.lootSwap or nil, nil
-        message(health < settings.retreatBelow and "HP below 33%. Finding a room without hostile mobs to recover."
+        message(health < settings.retreatBelow and "HP below 33%. Finishing enabled loot before leaving to heal."
             or "A hostile mob interrupted treatment at 50% HP or less. Finding a clear room to recover.")
     end
     local now = getEpoch()
@@ -4414,7 +4426,7 @@ local function tick()
     if overMonsterLimit and not hunt.lowHealthRetreat then
         hunt.lowHealthRetreat = { routes = {}, monLimit = true, origin = hunt.room }
         hunt.pursuit, hunt.rankRecovery, hunt.rangeCommand = nil, nil, nil
-        message(("%d living mobs exceeds your limit of %d. Finding a clear room to heal.")
+        message(("%d living mobs exceeds your limit of %d. Finishing enabled loot before leaving to heal.")
             :format(hunt.livingMobCount, hunt.monLimit))
     end
     if hunt.lowHealthRetreat and hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMonsterLimit) then return end
@@ -4490,11 +4502,7 @@ local function tick()
             and not fresh.onGround[hunt.orkContainers[1].keyword])) then
         if lootOrkContainer(now, true) then return end
     end
-    if canLoot and hunt.inScope and hunt.confirmedStripLoot and hunt.loot.coin then
-        hunt.confirmedStripLoot, hunt.loot.coin, hunt.pickupTried.coin = nil, nil, true
-        sendGroundPickup("coin", "coin")
-        return
-    end
+    if canLoot and hunt.inScope and hunt.pickupStripCoins() then return end
     if hunt.needsLook and not recoverBeforeLook then
         if hunt.roomReadFailed then return end
         if now < hunt.lookAfter then return end
