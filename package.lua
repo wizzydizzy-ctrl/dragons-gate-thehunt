@@ -75,7 +75,7 @@ local engine
 local savedFields = {
     wsetMode = "string", wsetWeaponType = "string", targetMode = "string",
     turnEnabled = "boolean", nestOnly = "boolean", groupEnabled = "boolean",
-    coinsEnabled = "boolean", itemsEnabled = "boolean",
+    coinsEnabled = "boolean", itemsEnabled = "boolean", stripEnabled = "boolean",
     grindGroupEnabled = "boolean", grindAttackEnabled = "boolean",
     grindStripEnabled = "boolean", grindCoinsEnabled = "boolean", grindItemsEnabled = "boolean",
 }
@@ -95,6 +95,7 @@ local function loadSettings()
         if type(saved[field]) == expectedType then engine[field] = saved[field] else engine[field] = defaults[field] end
     end
     engine.lootEnabled = engine.coinsEnabled or engine.itemsEnabled
+    if saved.stripEnabled == nil then engine.stripEnabled = engine.lootEnabled end
 end
 
 local function saveSettings()
@@ -189,6 +190,7 @@ function package.adoptSettings(legacy)
         if type(legacy[field]) == expectedType then engine[field] = legacy[field] end
     end
     engine.lootEnabled = engine.coinsEnabled or engine.itemsEnabled
+    if legacy.stripEnabled == nil then engine.stripEnabled = engine.lootEnabled end
     if engine.wsetMode then engine.setWset(engine.wsetMode, engine.wsetWeaponType) end
     saveSettings()
 end

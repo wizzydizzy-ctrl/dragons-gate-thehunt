@@ -16,6 +16,7 @@
 -- thehunt share NAME  Allow one named player in this room until you leave or stop.
 -- thehunt share off   Turn sharing off and clear the room exception.
 -- thehunt loot        Toggle stripping and ground pickups. Defaults to on.
+-- thehunt strip       Toggle corpse stripping independently of pickups.
 -- thehunt loot coins  Toggle loose coin pickup.
 -- thehunt loot items  Toggle item pickup and emptying containers stripped from orks.
 -- thehunt targets undead|living|both  Choose which mobs to attack. Defaults to both.
@@ -110,6 +111,8 @@ local hunt = { events = {}, paused = {}, wsetMode = savedWset, wsetWeaponType = 
     grindStripEnabled = grindStripEnabled,
     party = previousHunt and previousHunt.party or { followers = {} },
     righteousGlobe = previousHunt and previousHunt.righteousGlobe }
+hunt.stripEnabled = hunt.lootEnabled
+if previousHunt and previousHunt.stripEnabled ~= nil then hunt.stripEnabled = previousHunt.stripEnabled end
 for _, field in ipairs({ "grindCoinsEnabled", "grindItemsEnabled" }) do
     hunt[field] = grindLootEnabled
     if previousHunt and previousHunt[field] ~= nil then hunt[field] = previousHunt[field] end
@@ -1369,7 +1372,7 @@ local function parseMobList(list)
                     if hunt.grindStripEnabled and not hunt.corpse and not corpses[slot] then
                         hunt.corpse, hunt.grindCorpse = numbered, { name = name, slot = slot }
                     end
-                elseif not hunt.grindTurning and hunt.lootEnabled and not hunt.corpse and not hunt.stripTried[numbered] then
+                elseif not hunt.grindTurning and hunt.stripEnabled and not hunt.corpse and not hunt.stripTried[numbered] then
                     hunt.corpse = numbered
                 end
             else
@@ -3200,9 +3203,9 @@ local function tryLootSwap(now, target)
 end
 
 local function lootNext(now)
-    if not hunt.lootEnabled then return false end
     if hunt.containerWork and lootOrkContainer(now) then return true end
-    if hunt.corpse then stripCorpse(); return true end
+    if hunt.stripEnabled and hunt.corpse then stripCorpse(); return true end
+    if not hunt.lootEnabled then return false end
 
     local function pick(keyword, item, word)
         local queued = item or hunt.loot[keyword]
@@ -4351,13 +4354,14 @@ local function updateHuntLoot()
         hunt.strippedItems = {}
     end
     if not hunt.lootEnabled then
-        hunt.corpse, hunt.collectDrops, hunt.groundText = nil, false, nil
+        hunt.collectDrops, hunt.groundText = false, nil
     end
     hunt.checkLoot = hunt.lootEnabled
 end
 
 local function huntLootStatus()
     return "Looting " .. (hunt.lootEnabled and "on." or "off.")
+        .. "\nCorpse stripping " .. (hunt.stripEnabled and "on." or "off.")
         .. "\nCoin pickup " .. (hunt.coinsEnabled and "on." or "off.")
         .. "\nItem pickup " .. (hunt.itemsEnabled
             and (hunt.gearInventoryFull and "on (one inventory slot reserved)." or "on.") or "off.")
@@ -4393,6 +4397,14 @@ local huntToggles = {
         end,
     },
     group = { field = "groupEnabled", status = groupStatus },
+    strip = {
+        field = "stripEnabled",
+        status = function() return hunt.stripEnabled and "Corpse stripping on." or "Corpse stripping off." end,
+        changed = function(enabled)
+            if not hunt.running or hunt.grindTurning then return end
+            if enabled then hunt.needsLook = true else hunt.corpse = nil end
+        end,
+    },
     coins = {
         field = "coinsEnabled",
         status = function() return hunt.coinsEnabled and "Coin pickup on." or "Coin pickup off." end,
@@ -4487,7 +4499,7 @@ function hunt.command(action, commandName)
                 .. "Use wset to select the attack style.", "GrindTurning")
         else
             message("thehunt toggles the session. Explicit commands: start, stop, status, help.\n"
-                .. "Toggles: turn, walking, nest, group, share, loot coins, loot items. Add on or off to set a toggle.\n"
+                .. "Toggles: turn, walking, nest, group, share, loot, loot coins, loot items, strip. Add on or off to set a toggle.\n"
                 .. "Other commands: targets undead|living|both, healer NAME|off, share NAME, wset.")
         end
     elseif grindCommand and action == "start" then
@@ -4504,9 +4516,11 @@ function hunt.command(action, commandName)
             grindToggles.strip.status() }, "\n"), "GrindTurning")
     elseif combinedLootCommand and (value == "" or value == "on" or value == "off") then
         local anyEnabled = hunt[toggles.coins.field] or hunt[toggles.items.field]
+            or (not grindCommand and hunt.stripEnabled)
         local enabled = value == "on" or (value == "" and not anyEnabled)
         setHuntToggle(toggles.coins, enabled)
         setHuntToggle(toggles.items, enabled)
+        if not grindCommand then setHuntToggle(toggles.strip, enabled) end
         message(grindCommand and (toggles.coins.status() .. "\n" .. toggles.items.status()) or huntLootStatus(),
             grindCommand and "GrindTurning" or "TheHunt")
     elseif (grindCommand and action ~= "status" and action ~= "stop" and command ~= "share" and not validToggle)
@@ -4588,7 +4602,7 @@ function hunt.command(action, commandName)
         lines[#lines + 1] = "Profile: " .. combatProfiles.describe(class, race, path) .. "."
         message(table.concat(lines, "\n"))
     else
-        message("Use thehunt start, status, stop, turn, walking, nest, group, healer, share, loot, loot coins, loot items, or targets undead|living|both. Add on or off to set a switch explicitly.")
+        message("Use thehunt start, status, stop, turn, walking, nest, group, healer, share, loot, loot coins, loot items, strip, or targets undead|living|both. Add on or off to set a switch explicitly.")
     end
 end
 
