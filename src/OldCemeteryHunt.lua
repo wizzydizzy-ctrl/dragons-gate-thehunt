@@ -139,6 +139,7 @@ local settings = {
     roomReplyTimeout = 3,
     combatReplyTimeout = 10,
     defendRetryDelay = 8,
+    snarlingCorpseMemory = 120,
     runeRefreshInterval = 60,
     actionReplyDelay = 0.20,
     lootReplyDelay = 0.40,
@@ -1299,6 +1300,12 @@ local function onRoomChange()
     hunt.otherPlayers, hunt.sawOtherPlayer = false, false
     hunt.roomPlayers, hunt.playerList, hunt.restingRoomPlayers, hunt.roomHealers = nil, nil, {}, {}
     resetRoomActions()
+    local remembered = hunt.snarlingCorpses[id]
+    if remembered and getEpoch() < remembered.expires then
+        for name, count in pairs(remembered.counts) do hunt.strippedCorpses[name] = count end
+    elseif id then
+        hunt.snarlingCorpses[id] = nil
+    end
     hunt.needsLook = true
     hunt.lookAfter = getEpoch() + 0.75 -- Give the normal room view time to arrive.
     refreshTarget()
@@ -1334,6 +1341,18 @@ local function onRoomTitle(title)
     hunt.liveCounts, hunt.livingMobCount, hunt.hasPet = {}, 0, false
     hunt.retryTargetAt = nil
     setTarget(nil)
+end
+
+local function rememberSnarlingCorpses()
+    if not hunt.room then return end
+    local counts = {}
+    for _, name in ipairs({ "wild snarling beast", "snarling wild beast" }) do
+        local count = hunt.strippedCorpses[name] or 0
+        if count > 0 then counts[name] = count end
+    end
+    hunt.snarlingCorpses[hunt.room] = next(counts) and {
+        counts = counts, expires = getEpoch() + settings.snarlingCorpseMemory,
+    } or nil
 end
 
 local function parseMobList(list)
@@ -1425,6 +1444,11 @@ local function parseMobList(list)
             end
         end
     end
+    if not hunt.grindTurning and not hunt.needsLook then
+        for description, count in pairs(hunt.strippedCorpses) do
+            if count > (corpseCounts[description] or 0) then hunt.strippedCorpses[description] = corpseCounts[description] end
+        end
+    end
     if hunt.grindTurning then hunt.skeletonCorpses = skeletonCorpses end
 end
 
@@ -1438,6 +1462,7 @@ function hunt.observeCorpseStrip(line)
     if monsterKeywords[name] then
         -- The last room view may predate the kill that produced this corpse.
         hunt.strippedCorpses[name] = (hunt.strippedCorpses[name] or 0) + 1
+        if name == "wild snarling beast" or name == "snarling wild beast" then rememberSnarlingCorpses() end
         if hunt.inScope and (hunt.stripEnabled or hunt.lootEnabled) then
             hunt.corpse, hunt.needsLook = nil, true
         end
@@ -2999,7 +3024,8 @@ local function onOutput(line)
             hunt.roomHealers = healers or {}
             if resting or not hunt.sawOtherPlayer then hunt.restingRoomPlayers = resting or {} end
             if hunt.inScope then
-                if hunt.mobList or hunt.grindTurning then parseMobList(hunt.mobList or "") end
+                parseMobList(hunt.mobList or "")
+                if not hunt.grindTurning and hunt.snarlingCorpses[hunt.room] then rememberSnarlingCorpses() end
                 hunt.roomClear = hunt.livingMobCount == 0 and not hunt.unparsedMobList and not hunt.needsLook
                 if hunt.livingMobCount > 0 then
                     hunt.diagnosedClearRoom, hunt.diagnosisAfterCombat = false, true
@@ -3230,6 +3256,7 @@ local function onOutput(line)
             local name = normalized(line:match("^The (.+) turns to dust%.$")):gsub("^%d+%a+ ", "")
             local stripped = hunt.strippedCorpses[name] or 0
             if stripped > 0 then hunt.strippedCorpses[name] = stripped - 1 end
+            if name == "wild snarling beast" or name == "snarling wild beast" then rememberSnarlingCorpses() end
             if hunt.lastAction == "strip" then
                 hunt.stripTried = {}
             elseif stripped == 0 or not (hunt.stripEnabled or hunt.lootEnabled) then
@@ -4607,6 +4634,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     end
     hunt.target, hunt.rangeCommand, hunt.lastRoundtime, hunt.mobList = nil, nil, nil, nil
     resetRoomActions()
+    hunt.snarlingCorpses = previous and previous.snarlingCorpses or {}
     hunt.lastDiagnosisAt = nil
     hunt.diagnosisRoster, hunt.diagnosisJoinPending = nil, {}
     hunt.nextHeal, hunt.nextVigor = 0, 0
@@ -4637,6 +4665,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
             hunt.lootSwap, hunt.swapTried, hunt.swapTarget = previous.lootSwap, previous.swapTried, previous.swapTarget
             hunt.autoDroppedLoot = previous.autoDroppedLoot or {}
             hunt.strippedCorpses = previous.strippedCorpses or previous.externalStrips or {}
+            if not hunt.grindTurning then rememberSnarlingCorpses() end
         end
         hunt.party = previous.party
         hunt.righteousGlobe = previous.righteousGlobe
@@ -4668,6 +4697,7 @@ function hunt.recoveryState()
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
         strippedCorpses = hunt.strippedCorpses,
+        snarlingCorpses = hunt.snarlingCorpses,
         clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
         treatingWithGroup = hunt.treatingWithGroup, finishedGroupRest = hunt.finishedGroupRest,
         treatReply = hunt.treatReply,
