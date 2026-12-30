@@ -71,7 +71,7 @@ function profiles.identity(status, displayed, observedDragonPath)
     end
     local dragonPath = profiles.dragonPath(subclass) or profiles.dragonPath(race) or profiles.dragonPath(class)
     if not dragonPath and (race == "dragon" or class == "dragon") then
-        dragonPath = profiles.dragonPath(displayed.race)
+        dragonPath = profiles.dragonPath(displayed.subclass or displayed.sub_class) or profiles.dragonPath(displayed.race)
     end
     if not dragonPath and (race == "dragon" or class == "dragon" or race == "") then
         dragonPath = observedDragonPath

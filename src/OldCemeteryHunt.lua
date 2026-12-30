@@ -502,6 +502,8 @@ end
 
 local function selectedStyle()
     if hunt.wsetMode then return hunt.wsetMode end
+    local stage = hunt.dragonHuntStage()
+    if stage == "dragon/1st" or stage == "" then return "auto" end
     -- Honor a style already selected before this script was loaded.
     if claws == true then return "claws" end
     if bite == true then return "bite" end
@@ -523,7 +525,11 @@ local function effectiveStyle(mode, readied)
     end
     if mode == "auto" or mode == "weapon" then
         if readied == true then return "weapon" end
-        if readied == false then return "claws" end
+        if readied == false then
+            local stage = hunt.dragonHuntStage()
+            if stage == "dragon/1st" then return "spells" end
+            if stage ~= "" then return "claws" end
+        end
         return nil
     end
     return mode
@@ -544,7 +550,8 @@ local function wsetStatus()
     local mode = selectedStyle()
     local style = effectiveStyle(mode, readied)
     local equipment = readied == true and "weapon ready" or readied == false and "no weapon ready" or "weapon readiness unknown"
-    return "wset " .. mode .. " (" .. equipment .. ") -> " .. (style or "waiting for GMCP")
+    local waiting = readied == false and hunt.dragonHuntStage() == "" and "waiting for dragon stage" or "waiting for GMCP"
+    return "wset " .. mode .. " (" .. equipment .. ") -> " .. (style or waiting)
 end
 
 function hunt.setWset(mode, subtype)
@@ -581,6 +588,14 @@ local function characterIdentity(name, state)
     local status = gmcp and gmcp.Char and gmcp.Char.Status or {}
     local displayed = state and state.character
     return combatProfiles.identity(status, displayed, dragonPaths[name])
+end
+
+function hunt.dragonHuntStage()
+    if hunt.grindTurning or (packaged and packaged.name ~= "TheHunt") then return end
+    local _, name = vitals()
+    local nameKey = normalized(name)
+    local _, race, path = characterIdentity(nameKey, characterHud(nameKey))
+    if race == "dragon" then return path end
 end
 
 function hunt.gameIsNight(state)
@@ -5798,6 +5813,10 @@ local function attackNext(readied, fatigue, now)
 
     local style = effectiveStyle(selectedStyle(), readied)
     local name = normalized(hunt.character)
+    if not style and readied == false then
+        requestDragonStage(name, characterHud(name), now)
+        return
+    end
     if style == "spells" then
         if now < (hunt.dragonDartUntil or 0) then return end
         local profile = characterProfile(name)
@@ -5805,6 +5824,13 @@ local function attackNext(readied, fatigue, now)
         if waiting then return end
         if spell then
             invokeSpell(spell, hunt.target, "attack", hunt.targetIdentity)
+            return
+        end
+        if hunt.dragonHuntStage() == "dragon/1st" then
+            if now >= (hunt.spellUnavailableNoticeAt or 0) then
+                message("No eligible attack spell. Check your prepared spells and rune charges.")
+                hunt.spellUnavailableNoticeAt = now + 30
+            end
             return
         end
         style = profile.melee or "claws"
@@ -6328,6 +6354,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         hunt.lairLoot.rejectedClosed = nil
     end
     if hunt.character ~= name then hunt.dragonVigorUntil, hunt.dragonDartUntil = nil, nil end
+    if previous and previous.dragonPath then dragonPaths[normalized(name)] = previous.dragonPath end
     hunt.character, hunt.room = name, roomId()
     hunt.sharedRoom, hunt.shareAll = nil, false
     hunt.allMobs = anyArea
@@ -6406,7 +6433,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.nextStrengthenReligion, hunt.clearFatigueNotice = nil, nil
     hunt.groupSpellRetry = { heal = {}, vigor = {} }
     hunt.nextTacticalCheck, hunt.nextSkillCheck, hunt.nextCorridorCheck, hunt.nextReligionCheck = 0, 0, 0, 0
-    hunt.nextDragonCheck = 0
+    hunt.nextDragonCheck, hunt.spellUnavailableNoticeAt = 0, nil
     hunt.nextRuneCheck, hunt.runeCheckUntil, hunt.pendingRuneCast = 0, nil, nil
     hunt.runeBlockedUntil = {}
     hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lookAfter = readyAt or 0, 0, 0, 0
@@ -6485,6 +6512,7 @@ function hunt.recoveryState()
         fatigueResting = hunt.fatigueResting,
         dragonVigorUntil = hunt.dragonVigorUntil,
         dragonDartUntil = hunt.dragonDartUntil,
+        dragonPath = dragonPaths[normalized(hunt.character)],
         psiVigorKnown = hunt.psiVigorKnown, nextPsiPowerCheck = hunt.nextPsiPowerCheck,
         psiVigorReply = hunt.psiVigorReply, psiVigorRetry = hunt.psiVigorRetry,
         knockedDown = hunt.knockedDown,
