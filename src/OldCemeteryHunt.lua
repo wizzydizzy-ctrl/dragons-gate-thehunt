@@ -2546,6 +2546,7 @@ function hunt.finishOakContainer(work)
         local packing = hunt.lairLoot
         if not packing.active then packing.active, packing.full = work.name, nil
         elseif packing.active ~= work.name and not packing.spare then packing.spare = work.name end
+        if work.fromStrip and work.name ~= packing.active and work.name ~= packing.spare then packing.extraBags = true end
     elseif work.opened then hunt.oakContainer = { name = work.name } end
     if work.opened and work.rogueLoot and work.rogueLoot.dagger then
         hunt.rogueStow = { name = work.name, dagger = work.rogueLoot.dagger }
@@ -3039,7 +3040,9 @@ local function observeContainerWork(line, prompt)
     work.waiting = nil
     if nextStage == "done" then
         if work.lairRotate and stage == "nest" and not work.daggerInterleaved then
-            hunt.lairLoot.active, hunt.lairLoot.spare, hunt.lairLoot.full = work.name, nil, nil
+            local packing = hunt.lairLoot
+            packing.active, packing.spare, packing.full = work.name, nil, nil
+            if work.nested and packing.extraBags then packing.scanned, packing.extraBags = nil, nil end
         end
         if work.packItem and not work.keepPackItem then table.remove(hunt.lairLoot.pending, 1) end
         if work.nest then hunt.finishOakContainer(work) else hunt.containerWork = nil end
@@ -3086,8 +3089,10 @@ local function scanLoot(line)
         if hunt.itemsEnabled and name and state ~= "broken"
             and (nest or hunt.inOrkLair(hunt.room) or hunt.lastKey == "ork" or hunt.lastKey and hunt.lastKey:match(" ork$")) then
             removeQueuedPickup(keyword)
-            hunt.orkContainers[#hunt.orkContainers + 1] = { name = name, keyword = keyword, nest = nest,
-                rogueLoot = keyword == "sack" and rogueLoot or nil }
+            local index = 1
+            while hunt.orkContainers[index] and hunt.orkContainers[index].fromStrip do index = index + 1 end
+            table.insert(hunt.orkContainers, index, { name = name, keyword = keyword, nest = nest,
+                fromStrip = true, rogueLoot = keyword == "sack" and rogueLoot or nil })
             return
         end
         local selector = keyword or lootKeyword(label, true)
@@ -4427,12 +4432,12 @@ local function lootOrkContainer(now, beforeLook)
     if not hunt.itemsEnabled then return false end
     local work = hunt.containerWork
     local packing = hunt.lairPacking()
-    if not work and packing and packing.active and packing.spare then return false end
+    local useSpare = packing and packing.active and packing.spare
     if hunt.gearInventoryFull and (not work or work.stage == "get") then return false end
     if not work and beforeLook and hunt.freshOrkDrops and not hunt.freshOrkDrops.checked then
         local fresh = hunt.freshOrkDrops
         local drop = hunt.orkContainers[1]
-        if drop and not fresh.onGround[drop.keyword] then
+        if drop and drop.fromStrip and not fresh.onGround[drop.keyword] then
             table.remove(hunt.orkContainers, 1)
             drop.stage, drop.count, drop.matches, drop.coinTakes = "get", 0, 0, 0
             if packing then drop.lair = true
@@ -4443,6 +4448,7 @@ local function lootOrkContainer(now, beforeLook)
         end
     end
     while not work and not beforeLook and #hunt.orkContainers > 0 do
+        if useSpare and not hunt.orkContainers[1].fromStrip then break end
         local drop = table.remove(hunt.orkContainers, 1)
         local index
         local count, matches = 0, 0
@@ -4649,6 +4655,7 @@ local function lootNext(now, stripFirst)
 
     if pick("coin") then return true end
     if hunt.itemsEnabled then
+        if hunt.orkContainers[1] and hunt.orkContainers[1].fromStrip and lootOrkContainer(now) then return true end
         if hunt.packLairLoot(now) then return true end
         local rogue = hunt.rogueStow
         if rogue then
