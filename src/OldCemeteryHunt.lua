@@ -1833,7 +1833,8 @@ end
 
 function hunt.isOakRoom(title)
     local name = normalized(title):gsub("%.$", "")
-    return name == "oak woods" or name == "woodland clearing" or name == "large grassland clearing"
+    return name == "oak woods" or name == "woodland clearing" or name == "woodland cleaning"
+        or name == "large grassland clearing"
 end
 
 function hunt.nestsLootContainers()
@@ -2146,10 +2147,10 @@ local function observeContainerWork(line, prompt)
             nextStage = work.nest and not hunt.coinsEnabled and "nest" or "coins"
         end
     elseif stage == "coins" then
-        local item = lowered:match("^you remove .- coins? from (.+)%.$")
+        local metal, item = lowered:match("^you remove %d+ (%a+) coins? from (.+)%.$")
         if item and containerInfo(item) == expected then
             work.coinTakes = work.coinTakes + 1
-            nextStage = work.coinTakes < 6 and "coins" or (work.nest and "nest" or "done")
+            nextStage = metal == "gold" and work.coinTakes == 1 and "coins" or (work.nest and "nest" or "break")
         elseif lowered:match('^i don\'t see any "coins?" in there!$') then
             nextStage = work.nest and "nest" or "break"
         end
