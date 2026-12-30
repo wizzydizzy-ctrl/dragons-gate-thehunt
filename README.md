@@ -80,7 +80,9 @@ Known failed words are skipped in later sessions. Capacity, weight, and merchant
 
 With walking on, TheHunt patrols the ten Yard rooms in a loop and tries another visible direction if an exit is blocked. It waits for attack and rank-movement replies and respects the game's combat delay.
 
-Use `wset weapon` to rotate the short iron rapier, short iron mace, and sword against novice mercenaries. Keep the spares in a carried backpack or your inventory. TheHunt starts with the lowest rank that still has uses remaining. Ties go to piercing, blunt, then sharp. It uses DGHUD Skills data when available, switches when a skill reaches zero uses, and stops when all three are ready to train. It sends `focus off` when Focus Force reaches zero.
+Use `wset weapon` to practice with a short iron rapier for Piercing Weapons, a short iron mace for Blunt Weapons, and a short iron dagger or sword for Sharp Weapons. Keep the spares in a carried backpack or your inventory. TheHunt chooses the lowest rank that still has uses remaining. Ties go to piercing, blunt, then sharp. It puts the previous weapon in your backpack, retrieves and readies the next one, then resumes combat. It uses DGHUD Skills data when available and stops practice when all three are ready to train. It sends `focus off` in the Yard when Focus Force reaches zero.
+
+Weapon rotation starts automatically in the Practice Yard. Use `thehunt rotate on` to enable it across hunting areas, or `thehunt rotate off` to disable it. Typing `thehunt rotate` flips the setting. The setting is saved by race and class and shown in `thehunt status`.
 
 ## Build from source
 

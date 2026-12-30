@@ -110,6 +110,7 @@ local hunt = { events = {}, paused = {}, wsetMode = savedWset, wsetWeaponType = 
     monLimitEnabled = previousHunt and previousHunt.monLimitEnabled == true or false,
     monLimit = previousHunt and previousHunt.monLimit or 3,
     huntStance = previousHunt and previousHunt.huntStance or "auto",
+    weaponRotationEnabled = previousHunt and previousHunt.weaponRotationEnabled,
     namedHealer = previousHunt and previousHunt.namedHealer,
     lootEnabled = not previousHunt or previousHunt.lootEnabled ~= false,
     grindAttackEnabled = not previousHunt or previousHunt.grindAttackEnabled ~= false,
@@ -1327,8 +1328,8 @@ local function onRoomTitle(title)
             area.lastRoom = hunt.room
         end
     end
-    if hunt.yardPractice and not hunt.inMercenaryYard() then
-        hunt.yardPractice.inventory, hunt.yardPractice.removedHeld = nil, nil
+    if hunt.weaponPractice and not hunt.weaponRotationEnabled and not hunt.inMercenaryYard() then
+        hunt.weaponPractice.inventory, hunt.weaponPractice.removedHeld = nil, nil
     end
     hunt.inScope = hunt.lowHealthRetreat ~= nil or hunt.huntingRoomAllowed(title)
     hunt.readingRoom, hunt.sawOtherPlayer = true, false
@@ -2165,10 +2166,10 @@ local function observeLootSwap(line, now)
             end
             local count = swap.count or 0
             hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
-            if hunt.inMercenaryYard() and swap.yardInventory then
-                hunt.yardPractice = hunt.yardPractice or { skills = {} }
-                hunt.yardPractice.inventory = swap.yardInventory
-                hunt.yardPractice.removedHeld = nil
+            if swap.yardInventory then
+                hunt.weaponPractice = hunt.weaponPractice or { skills = {} }
+                hunt.weaponPractice.inventory = swap.yardInventory
+                hunt.weaponPractice.removedHeld = nil
             end
             if hunt.gearInventoryFull and hunt.containerWork and hunt.containerWork.stage == "get" then
                 hunt.containerWork = nil
@@ -2183,7 +2184,7 @@ local function observeLootSwap(line, now)
             local quantity = tonumber(item:match("^(%d+)%s+")) or 1
             swap.count = (swap.count or 0) + quantity
             swap.items[#swap.items + 1] = { name = name, carried = swap.section == "carried" and quantity == 1 }
-            if hunt.inMercenaryYard() then
+            if hunt.inMercenaryYard() or hunt.weaponRotationEnabled then
                 swap.yardInventory = swap.yardInventory or { carried = {} }
                 hunt.recordYardInventoryItem(swap.yardInventory, swap.section, item, slot)
             end
@@ -2787,7 +2788,7 @@ do
     local function yardWeaponFits(item, choice)
         if not item or item:match("^broken ") or item:match("^ruined ") then return false end
         if choice.name then return yardWeaponBase(item) == choice.name end
-        return item:match("%f[%a]sword$") ~= nil
+        return yardWeaponBase(item) == "short iron dagger" or item:match("%f[%a]sword$") ~= nil
     end
 
     local function yardHasWord(name, word)
@@ -2851,6 +2852,10 @@ do
         end
     end
 
+    local function availableWeaponWord(item)
+        return item:match("([a-z'-]+)$")
+    end
+
     local function yardIssue(work, command, kind, expected)
         work.pending = { kind = kind, expected = expected, deadline = getEpoch() + 8 }
         work.sending = true
@@ -2863,8 +2868,8 @@ do
         if hunt.lastAction == "yard practice" then releaseActionDelay() end
     end
 
-    function hunt.observeYardPractice(line, now)
-        local work = hunt.yardPractice
+    function hunt.observeWeaponPractice(line, now)
+        local work = hunt.weaponPractice
         if not work then return end
         local lower = line:lower()
         local label, uses, level = lower:match("^%*?([a-z ]-)%s+(%d+)%s+(%d+)$")
@@ -2963,12 +2968,22 @@ do
                 for i, carried in ipairs(inv.carried) do
                     if carried == name then table.remove(inv.carried, i); break end
                 end
-                if kind == "ready" then inv.held, work.removedHeld = name, nil else work.stow = nil end
+                if kind == "ready" then
+                    inv.held, work.removedHeld, work.daggerMissing = name, nil, nil
+                else
+                    work.stow = nil
+                end
             end
             return yardFinish(work)
         end
 
+        if kind == "get" and pending.word == "dagger" and (lower == "i don't see what you are referring to."
+            or lower:match("^i see no ") or lower:match("^i don't see any ")) then
+            work.daggerMissing = true
+            return yardFinish(work)
+        end
         if lower == "i don't see what you are referring to." or lower:match("^i see no ")
+            or lower:match("^i don't see any ")
             or lower:match("^you have no ") or lower:match("^you don't have ")
             or lower:match("^you can't ") or lower:match("^you cannot ")
             or lower:match("^you need to unready ") or lower:match("^no room ")
@@ -2980,20 +2995,23 @@ do
         end
     end
 
-    function hunt.stepYardPractice(data, now)
-        if not hunt.inMercenaryYard() then return false end
+    function hunt.stepWeaponPractice(data)
+        local inYard = hunt.inMercenaryYard()
+        local rotate = hunt.weaponRotationEnabled
+        if hunt.grindTurning or (not inYard and rotate ~= true) then return false end
         local mode = selectedStyle()
         local weaponPractice = mode == "weapon" or (mode == "auto" and
-            (data.weapon_readied == true or hunt.yardPractice and hunt.yardPractice.rotating))
-        if not hunt.yardPractice then hunt.yardPractice = { skills = {} } end
-        local work = hunt.yardPractice
+            (rotate == true or data.weapon_readied == true or hunt.weaponPractice and hunt.weaponPractice.rotating))
+        if not hunt.weaponPractice then hunt.weaponPractice = { skills = {} } end
+        local work = hunt.weaponPractice
         yardHudSkills(work)
-        if work.focusUses == 0 and not work.focusOff then
+        if inYard and work.focusUses == 0 and not work.focusOff then
             yardIssue(work, "focus off", "focus")
             return true
         end
-        if not weaponPractice or hunt.targetDescription ~= "novice mercenary" then
-            if not weaponPractice then work.rotating = nil end
+        if not weaponPractice or rotate == false or not hunt.target
+            or (rotate == nil and hunt.targetDescription ~= "novice mercenary") then
+            if not weaponPractice or rotate == false then work.rotating = nil end
             return false
         end
         work.rotating = true
@@ -3042,28 +3060,30 @@ do
         if inv.closed then yardIssue(work, "open backpack", "open"); return true end
 
         if work.stow then
-            local word = work.stow:match("([a-z'-]+)$")
+            local word = availableWeaponWord(work.stow)
             local selector = word and yardWeaponSelector(inv.carried, work.stow, word)
             if selector then yardIssue(work, "put " .. selector .. " in backpack", "stow", work.stow)
             else hunt.stop("Could not identify the previous weapon to put in your backpack.") end
             return true
         end
 
-        local spare
-        for _, item in ipairs(inv.carried) do
-            if yardWeaponFits(item, choice) then spare = item; break end
-        end
-        if not spare then yardIssue(work, "get " .. choice.word .. " from backpack", "get", choice); return true end
-
         if inv.held then
-            local word = inv.held:match("([a-z'-]+)$")
+            local word = availableWeaponWord(inv.held)
             if word then yardIssue(work, "remove " .. word, "remove", inv.held)
             else hunt.stop("Could not identify the readied weapon to remove.") end
-        else
-            local selector = yardWeaponSelector(inv.carried, spare, choice.word)
-            if selector then yardIssue(work, "ready " .. selector, "ready", spare)
-            else hunt.stop("Could not identify a carried " .. choice.word .. " to ready.") end
+            return true
         end
+
+        for _, item in ipairs(inv.carried) do
+            if yardWeaponFits(item, choice) then
+                local selector = yardWeaponSelector(inv.carried, item, availableWeaponWord(item))
+                yardIssue(work, "ready " .. selector, "ready", item)
+                return true
+            end
+        end
+        local word = choice.word == "sword" and not work.daggerMissing and "dagger" or choice.word
+        yardIssue(work, "get " .. word .. " from backpack", "get", choice)
+        work.pending.word = word
         return true
     end
 end
@@ -3075,7 +3095,7 @@ local function onOutput(line)
     if not hunt.running then return end
     local wasAtReserve = hunt.gearInventoryFull
     if not hunt.grindTurning then hunt.observeLootCapacity(line) end
-    local practice = hunt.yardPractice
+    local practice = hunt.weaponPractice
     if practice and practice.inventory and not practice.pending then
         local gained = line:match("^You pick up (.+)%.$")
         local lost = line:match("^You drop (.+)%.$") or line:match("^You throw (.-) which ")
@@ -3094,7 +3114,7 @@ local function onOutput(line)
     observeLootSwap(line, now)
     if not hunt.running then return end
     observeReadiedWeapon(line)
-    hunt.observeYardPractice(line, now)
+    hunt.observeWeaponPractice(line, now)
     if not hunt.running then return end
     observeGroupPosture(line)
     observeDefense(line, now)
@@ -4593,7 +4613,7 @@ local function tick()
         end
         return
     end
-    local yardPending = hunt.yardPractice and hunt.yardPractice.pending
+    local yardPending = hunt.weaponPractice and hunt.weaponPractice.pending
     if yardPending then
         if now >= yardPending.deadline then hunt.stop("Weapon practice timed out waiting for " .. yardPending.kind .. ".") end
         return
@@ -4899,7 +4919,7 @@ local function tick()
             return
         end
     end
-    if (not lowFatigue or grindTurning) and hunt.stepYardPractice(data, now) then return end
+    if not lowFatigue and hunt.stepWeaponPractice(data) then return end
     if not hunt.target then
         if not grindTurning and chaseNext() then return end
         if not grindTurning then walkNext() end
@@ -4980,9 +5000,9 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         local room = gmcp and gmcp.Room and gmcp.Room.Info
         if room and hunt.isOakRoom(room.name) then hunt.oakPatrol = hunt.newOakPatrol() end
     end
-    hunt.yardPractice = previous and previous.yardPractice or nil
-    if hunt.yardPractice then
-        hunt.yardPractice.inventory, hunt.yardPractice.pending, hunt.yardPractice.removedHeld = nil, nil, nil
+    hunt.weaponPractice = previous and (previous.weaponPractice or previous.yardPractice) or nil
+    if hunt.weaponPractice then
+        hunt.weaponPractice.inventory, hunt.weaponPractice.pending, hunt.weaponPractice.removedHeld = nil, nil, nil
     end
     hunt.grindTurning = grindTurning == true
     hunt.notTurnable = {}
@@ -5088,7 +5108,7 @@ function hunt.recoveryState()
         finishEmergencyHealUp = hunt.finishEmergencyHealUp,
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
-        weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering, yardPractice = hunt.yardPractice,
+        weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering, weaponPractice = hunt.weaponPractice,
         pickupRequest = hunt.pickupRequest, containerWork = hunt.containerWork,
         oakContainer = hunt.oakContainer,
         keepOakContainers = hunt.keepOakContainers,
@@ -5193,6 +5213,13 @@ local huntToggles = {
         status = function()
             if not hunt.running then return "Start the hunt before changing auto-walk." end
             return hunt.walk and "Auto-walk on." or "Auto-walk off."
+        end,
+    },
+    rotate = {
+        field = "weaponRotationEnabled",
+        status = function()
+            if hunt.weaponRotationEnabled == nil then return "Weapon rotation automatic in the Practice Yard." end
+            return hunt.weaponRotationEnabled and "Weapon rotation on." or "Weapon rotation off."
         end,
     },
     monlimit = {
@@ -5335,6 +5362,9 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Area", hunt.oakPatrol and "Oak Woods and clearings" or "Any area" }
         rows[#rows + 1] = { "Target mode", hunt.targetMode }
         rows[#rows + 1] = { "Walking", hunt.walk == true }
+        local rotating = hunt.weaponRotationEnabled
+        if rotating == nil then rotating = "Practice Yard only" end
+        rows[#rows + 1] = { "Weapon rotation", rotating }
         rows[#rows + 1] = { "Turn Undead", class == "cleric" and hunt.turnEnabled == true }
         rows[#rows + 1] = { "Group combat", hunt.groupEnabled }
         rows[#rows + 1] = { "Room sharing", hunt.shareAll or hunt.sharedRoom ~= nil }
@@ -5381,7 +5411,7 @@ function hunt.command(action, commandName)
                 .. "Use wset to select the attack style.", "GrindTurning")
         else
             message("thehunt toggles the session. Explicit commands: start, stop, status, help.\n"
-                .. "Toggles: turn, walking, monlimit, group, share, loot, loot coins, loot items, strip, healup. Add on or off to set a toggle.\n"
+                .. "Toggles: turn, walking, rotate, monlimit, group, share, loot, loot coins, loot items, strip, healup. Add on or off to set a toggle.\n"
                 .. "Use thehunt monlimit NUMBER to set the maximum living monsters.\n"
                 .. "Use thehunt stance auto|normal|aggressive|frenzied|careful|defensive. Short names work too.\n"
                 .. "Use thehunt area oak|any|auto to control Oak Woods patrol.\n"
@@ -5409,11 +5439,13 @@ function hunt.command(action, commandName)
         message(grindCommand and (toggles.coins.status() .. "\n" .. toggles.items.status()) or huntLootStatus(),
             grindCommand and "GrindTurning" or "TheHunt")
     elseif (grindCommand and action ~= "status" and action ~= "stop" and command ~= "share" and not validToggle)
-        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "monlimit" or command == "area")) then
+        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "monlimit" or command == "area" or command == "rotate")) then
         message("Use grindturning start, stop, status, attack, group, share, loot coins, loot items, or strip. Use wset to select the attack style.")
     elseif validToggle then
         if not toggle.available or toggle.available() then
-            local enabled = value == "on" or (value == "" and not hunt[toggle.field])
+            local current = hunt[toggle.field]
+            if command == "rotate" and current == nil then current = hunt.inMercenaryYard() end
+            local enabled = value == "on" or (value == "" and not current)
             setHuntToggle(toggle, enabled)
         end
         message(toggle.status(), grindCommand and "GrindTurning" or "TheHunt")
@@ -5504,6 +5536,7 @@ function hunt.command(action, commandName)
         else
             lines[#lines + 1] = huntLootStatus()
             lines[#lines + 1] = huntToggles.monlimit.status()
+            lines[#lines + 1] = huntToggles.rotate.status()
             if hunt.namedHealer then lines[#lines + 1] = "Designated group healer: " .. hunt.namedHealer .. "." end
             local resting = seatedGroupmate()
             if resting then lines[#lines + 1] = "Movement waiting for " .. resting .. " to stand." end
@@ -5520,7 +5553,7 @@ function hunt.command(action, commandName)
         lines[#lines + 1] = "Profile: " .. combatProfiles.describe(class, race, path) .. "."
         message(table.concat(lines, "\n"))
     else
-        message("Use thehunt start, status, stop, turn, walking, monlimit, group, healer, share, loot, loot coins, loot items, strip, healup, or targets undead|living|both. Add on or off to set a switch explicitly.")
+        message("Use thehunt start, status, stop, turn, walking, rotate, monlimit, group, healer, share, loot, loot coins, loot items, strip, healup, or targets undead|living|both. Add on or off to set a switch explicitly.")
     end
 end
 
@@ -5581,7 +5614,7 @@ local ok, err = pcall(function()
             if hunt.lootSwap and hunt.lootSwap.stage == "scan" then hunt.lootSwap = nil end
             hunt.lootInventoryCount, hunt.gearInventoryFull = nil, false
         end
-        local practice = hunt.yardPractice
+        local practice = hunt.weaponPractice
         if practice and not practice.sending and not hunt.sendingLoot and
             (verb == "get" or verb == "take" or verb == "drop" or verb == "put"
                 or verb == "wear" or verb == "ready" or verb == "remove" or verb == "unready"
