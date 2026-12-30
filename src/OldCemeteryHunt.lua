@@ -767,17 +767,19 @@ function hunt.betterAttackSpell(choice, current)
     return choice.cost < current.cost
 end
 
-local function bestSpells(name, state, level, prepared, counts)
+local function bestSpells(name, state, level, prepared, counts, fatigue)
     local eligible = spellEligibility(name, state, level, prepared)
     local ranged, touch
     for _, item in ipairs(prepared) do
         local slot = validSlot(item.number)
         if slot then
             for _, spell in ipairs(spellsByName[normalized(item.name)] or {}) do
-                if spell.attack and eligible(spell) and runesAvailable(spell, counts) then
+                local cost = tonumber(spell.cost)
+                if spell.attack and eligible(spell) and runesAvailable(spell, counts)
+                    and (not fatigue or not cost or cost <= fatigue) then
                     local delay = spell.name == "light dart" and 7.25 or math.max(spell.delay or 0, 3) + 0.25
                     local choice = { slot = slot, delay = delay, record = spell,
-                        dps = expectedDamage(spell, level) / delay, cost = tonumber(spell.cost) or math.huge }
+                        dps = expectedDamage(spell, level) / delay, cost = cost or math.huge }
                     local existing = spell.touch and touch or (not spell.touch and ranged)
                     if hunt.betterAttackSpell(choice, existing) then
                         if spell.touch then touch = choice else ranged = choice end
@@ -899,9 +901,11 @@ end
 
 local function sameTacticalRank(controller)
     local tactical = controller and controller.tactical
-    if not tactical or type(tactical.status) ~= "function" or tactical.room ~= hunt.room then return nil, false end
+    if not tactical or type(tactical.status) ~= "function" then return nil, false end
     local status = tactical:status()
-    if status.stale or #status.ranks == 0 then return nil, status.pending end
+    if status.pending or tactical.room ~= hunt.room or status.stale or #status.ranks == 0 then
+        return nil, status.pending
+    end
     for _, rank in ipairs(status.ranks) do
         if rank.offset == 0 then
             local total = hunt.liveCounts[hunt.targetDescription] or 1
@@ -5785,7 +5789,7 @@ local function restoreFatigueStyle(energy, readied)
     return false
 end
 
-local function chooseAttackSpell(name)
+local function chooseAttackSpell(name, fatigue)
     local state, controller = characterHud(name)
     local level = spellcastingLevel(name, state)
     local prepared = preparedCorridors(name, state)
@@ -5798,18 +5802,27 @@ local function chooseAttackSpell(name)
     local counts, waiting = runeSupply(name, state, now)
     if waiting then return nil, true end
     if not counts then return end
-    local ranged, touch = bestSpells(name, state, level, prepared, counts)
+    local ranged, touch = bestSpells(name, state, level, prepared, counts, fatigue)
     local chosen = ranged
     if touch and hunt.betterAttackSpell(touch, ranged) then
         local sameRank, pending = sameTacticalRank(controller)
         if sameRank then
             chosen = touch
-        elseif sameRank == nil and controller and not pending and now >= hunt.nextTacticalCheck then
-            hunt.nextTacticalCheck = now + 12
-            issue("tac", 1, "tactical")
-            return nil, true
-        elseif sameRank == nil and pending and not ranged then
-            return nil, true
+        elseif sameRank == nil then
+            local tactical = controller and controller.tactical
+            if tactical and hunt.room and not pending and now >= hunt.nextTacticalCheck then
+                -- DGHUD can reload in the same room without receiving a new room event.
+                if tactical.room ~= hunt.room and type(tactical.onRoom) == "function" then
+                    tactical:onRoom(hunt.room)
+                end
+                hunt.nextTacticalCheck = now + 12
+                hunt.touchRankDeadline = now + settings.tacticalReplyTimeout + 1
+                issue("tac", 1, "tactical")
+                return nil, true
+            end
+            if pending and (not ranged or now < (hunt.touchRankDeadline or 0)) then
+                return nil, true
+            end
         end
     end
     return chosen, false
@@ -5839,7 +5852,7 @@ local function attackNext(readied, fatigue, now)
     if style == "spells" then
         if now < (hunt.dragonDartUntil or 0) then return end
         local profile = characterProfile(name)
-        local spell, waiting = chooseAttackSpell(name)
+        local spell, waiting = chooseAttackSpell(name, fatigue)
         if waiting then return end
         if spell then
             invokeSpell(spell, hunt.target, "attack", hunt.targetIdentity)
@@ -6453,6 +6466,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.nextStrengthenReligion, hunt.clearFatigueNotice = nil, nil
     hunt.groupSpellRetry = { heal = {}, vigor = {} }
     hunt.nextTacticalCheck, hunt.nextSkillCheck, hunt.nextCorridorCheck, hunt.nextReligionCheck = 0, 0, 0, 0
+    hunt.touchRankDeadline = nil
     hunt.nextDragonCheck, hunt.spellUnavailableNoticeAt = 0, nil
     hunt.nextRuneCheck, hunt.runeCheckUntil, hunt.pendingRuneCast = 0, nil, nil
     hunt.runeBlockedUntil = {}
