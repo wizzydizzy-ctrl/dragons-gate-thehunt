@@ -147,6 +147,8 @@ local settings = {
     scoutDrainDelay = 0.75,
     scoutRetryDelay = 10,
     scoutRecentRooms = 6,
+    scoutNightStarts = 20,
+    scoutDayStarts = 6,
     combatReplyTimeout = 10,
     defendRetryDelay = 8,
     snarlingCorpseMemory = 120,
@@ -555,8 +557,16 @@ function hunt.scoutBlockedAtNight()
     local _, race = characterIdentity(nameKey, state)
     if race == "" or race == "leuian" or race == "hithual" or race == "wyrm"
         or race:find("dragon", 1, true) then return false end
-    local period = hunt.daylightPeriod or (state and state.clock and state.clock.period)
-    return period == "Night"
+    local gameTime = state and state.clock and state.clock.game_time
+    if type(gameTime) == "string" then
+        local hour, minute, suffix = gameTime:match("^(%d%d?):(%d%d) ([AP]M)$")
+        hour, minute = tonumber(hour), tonumber(minute)
+        if hour and hour >= 1 and hour <= 12 and minute < 60 then
+            hour = hour % 12 + (suffix == "PM" and 12 or 0)
+            return hour >= settings.scoutNightStarts or hour < settings.scoutDayStarts
+        end
+    end
+    return hunt.daylightPeriod == "Night"
 end
 
 local function currentClass(name)
