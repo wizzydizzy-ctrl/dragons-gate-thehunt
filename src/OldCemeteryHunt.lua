@@ -144,6 +144,7 @@ local settings = {
     recoveryQueueGrace = 5,
     roomReplyTimeout = 3,
     scoutReplyTimeout = 4,
+    scoutDrainDelay = 0.75,
     scoutRetryDelay = 10,
     combatReplyTimeout = 10,
     defendRetryDelay = 8,
@@ -1264,7 +1265,7 @@ local function onRoomChange()
             area.returnFrom, area.returnTo, area.returnDirection = id, hunt.room, opposites[hunt.lastDirection]
         end
     end
-    hunt.scoutScan, hunt.scoutRetryAt = nil, nil
+    hunt.scoutScan, hunt.scoutRetryAt, hunt.scoutResyncAt = nil, nil, nil
     if hunt.lastDirection and (hunt.lastAction == "walk" or hunt.lastAction == "chase" or hunt.lastAction == "escape") then
         releaseActionDelay()
     end
@@ -2079,6 +2080,7 @@ function hunt.readScout(line)
         end
         scan.view, scan.index = nil, scan.index + 1
         scan.complete = scan.index > #scan.exits
+        scan.deadline = getEpoch() + settings.scoutReplyTimeout
         return true
     end
     if not view then return false end
@@ -2120,9 +2122,14 @@ function hunt.scoutDirection(now)
         end
         if best and not scan.discard and now <= scan.deadline then return best.direction end
         hunt.scoutScan = nil
-        hunt.scoutRetryAt = now + settings.scoutRetryDelay
-        if scan.discard then hunt.needsLook, hunt.lookAfter = true, now
-        else message("No scouted exit fits the monster limit and player check. Waiting to scout again.") end
+        if scan.discard then
+            hunt.needsLook, hunt.lookAfter = true, now
+        elseif best then
+            hunt.scoutRetryAt = nil
+        else
+            hunt.scoutRetryAt = now + settings.scoutRetryDelay
+            message("No scouted exit fits the monster limit and player check. Waiting to scout again.")
+        end
         return
     end
     if now < (hunt.scoutRetryAt or 0) then return end
@@ -2137,11 +2144,15 @@ function hunt.scoutDirection(now)
         local title = destination and hunt.oakRoomName(destination)
         local blockedUntil = blocked[direction]
         if not loops[direction] and blockedUntil ~= true and now >= (blockedUntil or 0)
-            and (not destination or destination ~= room) and (not title or hunt.isOakRoom(title)) then
+            and (not destination or destination ~= room) and (normalized(title) == "" or hunt.isOakRoom(title)) then
             choices[#choices + 1] = { direction = direction, age = (area and area.visits[destination]) or 0 }
         end
     end
-    if #choices == 0 then return end
+    if #choices == 0 then
+        hunt.scoutRetryAt = now + settings.scoutRetryDelay
+        message("No eligible exits to scout. Waiting for a route.")
+        return
+    end
     local limit = hunt.monLimit
     local _, groupmates, healer = roomOccupied()
     if not hunt.monLimitEnabled and groupmates and next(groupmates) and not healer and not hunt.canTurn then
@@ -3310,8 +3321,14 @@ end
 
 local function onOutput(line)
     line = line:match("^[%s%c]*(.-)[%s%c]*$")
-    if hunt.readScout(line) then return end
     local now = getEpoch()
+    if hunt.scoutResyncAt then
+        if line:match("^%[([%a][^%]]*)%]$") or line:match("^Obvious paths:") or line:match("^Obvious exits:") then
+            hunt.scoutResyncAt = now + settings.scoutDrainDelay
+        end
+        return
+    end
+    if hunt.readScout(line) then return end
     hunt.gear:observe(line, now)
     if not hunt.running then return end
     local wasAtReserve = hunt.gearInventoryFull
@@ -4850,11 +4867,17 @@ local function tick()
             or "A hostile mob interrupted treatment at 50% HP or less. Finding a clear room to recover.")
     end
     local now = getEpoch()
+    if hunt.scoutResyncAt then
+        if now < hunt.scoutResyncAt then return end
+        hunt.scoutResyncAt = nil
+        hunt.needsLook, hunt.lookAfter = true, now
+    end
     local scan = hunt.scoutScan
     if scan and not scan.complete then
         if now < scan.deadline then return end
-        hunt.scoutScan, hunt.scoutRetryAt = nil, now + settings.scoutRetryDelay
-        hunt.needsLook, hunt.lookAfter = true, now
+        hunt.scoutScan, hunt.scoutResyncAt = nil, now + settings.scoutDrainDelay
+        message("Exit scouting reply incomplete. Refreshing the current room.")
+        return
     elseif scan and (not hunt.scoutEnabled or not hunt.walk or hunt.needsLook or hunt.lowHealthRetreat) then
         hunt.scoutScan = nil
         if scan.discard then hunt.needsLook, hunt.lookAfter = true, now end
@@ -5277,7 +5300,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.grindTurning = grindTurning == true
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
-    hunt.scoutScan, hunt.scoutRetryAt = nil, nil
+    hunt.scoutScan, hunt.scoutRetryAt, hunt.scoutResyncAt = nil, nil, nil
     hunt.loopExits = previous and previous.confirmedLoopExits or {}
     hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
     hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
@@ -5610,8 +5633,19 @@ local function showStatusBox(grindCommand)
         elseif hunt.roomReadFailed then state, detail = "PAUSED", "Room view incomplete. Use look or move."
         elseif hunt.recoveryQueueReply and hunt.recoveryQueueReply.warned then
             state, detail = "PAUSED", "Queue clear unconfirmed. Use q c to resync."
+        elseif hunt.scoutResyncAt then state, detail = "WAITING", "Refreshing after an incomplete exit scan."
+        elseif hunt.scoutScan and not hunt.scoutScan.complete then
+            state, detail = "WAITING", ("Scouting exit %d of %d."):format(hunt.scoutScan.index, #hunt.scoutScan.exits)
         elseif not hunt.inScope or hunt.readingRoom or hunt.lookDeadline then state, detail = "WAITING", "Reading the room."
         elseif hunt.recovering or hunt.clericVigorActive or hunt.treating then state = "RECOVERING"
+        else
+            local now = getEpoch()
+            local roundtime = math.max(hunt.textReadyAt, hunt.gmcpReadyAt) - now
+            if roundtime > 0 then state, detail = "WAITING", ("Game roundtime %.1fs."):format(roundtime)
+            elseif hunt.attackReply or hunt.rangeReply then state, detail = "WAITING", "Waiting for a combat reply."
+            elseif hunt.scoutEnabled and (hunt.scoutRetryAt or 0) > now then
+                state, detail = "WAITING", "Checking nearby rooms again shortly."
+            end
         end
     end
     local color = state == "RUNNING" and "green" or state == "STOPPED" and "red" or "yellow"
@@ -5835,7 +5869,7 @@ function hunt.command(action, commandName)
         lines[#lines + 1] = "Profile: " .. combatProfiles.describe(class, race, path) .. "."
         message(table.concat(lines, "\n"))
     else
-        message("Use thehunt start, status, stop, turn, walking, rotate, monlimit, group, healer, share, loot, loot coins, loot items, strip, healup, or targets undead|living|both. Add on or off to set a switch explicitly.")
+        message("Use thehunt start, status, stop, turn, walking, scout, rotate, monlimit, group, healer, share, loot, loot coins, loot items, strip, healup, or targets undead|living|both. Add on or off to set a switch explicitly.")
     end
 end
 
@@ -5890,7 +5924,11 @@ local ok, err = pcall(function()
     addEvent("sysDataSendRequest", function(_, command)
         command = normalized(command)
         local verb = command:match("^%a+")
-        if hunt.scoutScan and not hunt.sendingScout then hunt.scoutScan.discard = true end
+        local direction = shortDirections[command] or command
+        if hunt.scoutScan and not hunt.sendingScout
+            and (verb == "look" or verb == "l" or opposites[direction] or verb == "go" or command == "q c") then
+            hunt.scoutScan.discard = true
+        end
         if not hunt.sendingLoot and (verb == "get" or verb == "take" or verb == "drop" or verb == "put"
             or verb == "give" or verb == "throw" or verb == "shop" or verb == "ready"
             or verb == "remove" or verb == "unready" or verb == "wear") then
@@ -5921,7 +5959,6 @@ local ok, err = pcall(function()
             invalidateRunes()
             hunt.pendingRuneCast = nil
         end
-        local direction = shortDirections[command] or command
         if hunt.running and opposites[direction] then
             local movement = hunt.pendingDirection
             if not (movement and movement.checkRoom and movement.direction == direction and movement.room == hunt.room) then
