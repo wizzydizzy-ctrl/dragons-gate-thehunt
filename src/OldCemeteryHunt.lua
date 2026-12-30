@@ -149,6 +149,8 @@ local settings = {
     scoutRecentRooms = 6,
     scoutNightStarts = 20,
     scoutDayStarts = 6,
+    dragonVigorPulseWindow = 18,
+    dragonDartFlightWindow = 6,
     combatReplyTimeout = 10,
     defendRetryDelay = 8,
     snarlingCorpseMemory = 120,
@@ -821,6 +823,7 @@ local function observeRunes(line)
         invalidateRunes()
         hunt.pendingRuneCast = nil
         hunt.runeBlockedUntil[cast.record] = getEpoch() + settings.runeRefreshInterval
+        if cast.record.name == "dragon dart" then hunt.dragonDartUntil = nil end
         if cast.groupmate then
             hunt.groupSpellRetry[cast.kind][cast.groupmate] = nil
             local patient = hunt.diagnosedGroup[cast.groupmate]
@@ -829,6 +832,7 @@ local function observeRunes(line)
             hunt.nextHeal = 0
         elseif cast.kind == "vigor" then
             hunt.nextVigor = 0
+            if cast.record.name == "dragon vigor" then hunt.dragonVigorUntil = nil end
         elseif cast.kind == "globe" and hunt.righteousGlobe then
             hunt.righteousGlobe.pendingUntil = nil
         end
@@ -1166,6 +1170,12 @@ local function invokeSpell(spell, targetName, kind, key, patient)
         groupmate = patient and patient.key, need = patient and patient[kind],
         replyUntil = getEpoch() + settings.combatReplyTimeout }
     hunt.sendingTrackedCast = true
+    if kind == "vigor" and spell.record.name == "dragon vigor" and normalized(targetName) == normalized(hunt.character) then
+        hunt.dragonVigorUntil = getEpoch() + settings.dragonVigorPulseWindow
+    end
+    if kind == "attack" and spell.record.name == "dragon dart" then
+        hunt.dragonDartUntil = getEpoch() + settings.dragonDartFlightWindow
+    end
     issue("invoke " .. spell.slot .. " at " .. targetName, spell.delay, kind, key)
     hunt.sendingTrackedCast = nil
 end
@@ -2184,6 +2194,25 @@ function hunt.rejectOakWalk(now)
     return true
 end
 
+function hunt.rejectChaseExit(now, retry)
+    local movement, pursuit = hunt.pendingDirection, hunt.pursuit
+    if hunt.lastAction ~= "chase" or not movement or movement.room ~= hunt.room then return false end
+    hunt.pendingDirection = nil
+    hunt.needsLook, hunt.lookAfter = true, now
+    releaseActionDelay()
+    if retry and pursuit and not pursuit.retried then
+        pursuit.departed, pursuit.retried = false, true
+    else
+        hunt.pursuit = nil
+        local area = hunt.oakPatrol
+        if area then
+            area.blocked[hunt.room] = area.blocked[hunt.room] or {}
+            area.blocked[hunt.room][movement.direction] = now + settings.scoutRetryDelay
+        end
+    end
+    return true
+end
+
 function hunt.scoutRoomCount(list, limit, oakRoom)
     local entries = roomMobEntries(list or "")
     if not entries then return end
@@ -2263,6 +2292,14 @@ function hunt.readScout(line)
             and (not view.mobs or view.mobs:match("%.$")) and hunt.huntingRoomAllowed(view.title) then
             if scan.pursuit then
                 entry.exitCount = #hunt.visibleDirections(exits)
+                if scan.pursuit.retried then
+                    for _, mob in ipairs(roomMobEntries(view.mobs or "") or {}) do
+                        if not mob.pet and not mob.corpse and mob.name == scan.pursuit.description then
+                            entry.pursuedPresent = true
+                            break
+                        end
+                    end
+                end
             else
                 local targets, priority, complete = hunt.scoutRoomCount(view.mobs, scan.limit, hunt.isOakRoom(view.title))
                 if complete then
@@ -3689,6 +3726,8 @@ end
 local function onOutput(line)
     line = line:match("^[%s%c]*(.-)[%s%c]*$")
     local now = getEpoch()
+    if line == "The dragon dart explodes into tiny sparks!" or line == "** Command Queue Cleared."
+        or line:match("^%* Type%-ahead queue full") then hunt.dragonDartUntil = nil end
     if hunt.scoutResyncAt then
         if line:match("^%[([%a][^%]]*)%]$") or line:match("^Obvious paths:") or line:match("^Obvious exits:") then
             hunt.scoutResyncAt = now + settings.scoutDrainDelay
@@ -3928,7 +3967,7 @@ local function onOutput(line)
     end
 
     if hunt.pendingDirection and (line == "You cannot move in that direction." or line:match(" blocks you from leaving!$")) then
-        if rejectCrowdExit() or hunt.rejectOakWalk(now) or hunt.rejectYardWalk(now) then return end
+        if hunt.rejectChaseExit(now, false) or rejectCrowdExit() or hunt.rejectOakWalk(now) or hunt.rejectYardWalk(now) then return end
         hunt.pendingDirection = nil
         if hunt.lastAction == "chase" then hunt.pursuit = nil end
         if hunt.lastAction == "walk" then
@@ -4089,6 +4128,7 @@ local function onOutput(line)
         hunt.rankRecovery = nil
     elseif line == "I don't see what you are referring to."
         or (line == "This power only works against undead." and hunt.lastAction == "turn") then
+        if line == "I don't see what you are referring to." and hunt.rejectChaseExit(now, true) then return end
         -- A fresh room view can select a new mob before the old command fails.
         local request = hunt.combatRequest
         if (hunt.lastAction == "attack" or hunt.lastAction == "range" or hunt.lastAction == "turn")
@@ -4483,7 +4523,8 @@ local function chaseNext()
             if not scan.complete then return true end
             hunt.scoutScan = nil
             local exit = scan.exits[1]
-            if scan.discard or now > scan.deadline or not exit.exitCount then
+            if scan.discard or now > scan.deadline or not exit.exitCount
+                or (pursuit.retried and not exit.pursuedPresent) then
                 hunt.pursuit = nil
                 hunt.skippedChaseExits[direction] = true
                 if exit.occupied then message("Chase skipped. Another player is " .. direction .. ".") end
@@ -4776,6 +4817,12 @@ function hunt.prayStrengthen(name, fatigue, now, repeatUntilRecovered)
 end
 
 function hunt.observeFatigueRecovery(line, now)
+    if line == "Dozens of sparkling silver lights suddenly swirl around your body!"
+        or line:match("^You expend %d+ fatigue keeping up the dragon vigor on yourself%.$") then
+        hunt.dragonVigorUntil = now + settings.dragonVigorPulseWindow
+    elseif line == "The sparkling silver lights about you quickly fade away." then
+        hunt.dragonVigorUntil = nil
+    end
     if line == "You settle in to rest." or line == "You are already resting." then
         hunt.fatigueResting, hunt.fatigueRestRequest = true, nil
         standing, sitting, hunt.lyingDown = false, false, true
@@ -4838,6 +4885,7 @@ function hunt.recoverFatigue(name, fatigue, canCast, now, repeatUntilRecovered)
             return true
         end
     elseif runicVigor then
+        if race == "dragon" and now < (hunt.dragonVigorUntil or 0) then return true end
         if canCast then
             if now < hunt.nextVigor then return repeatUntilRecovered == true end
             local spell, waiting = recoverySpell(nameKey, profile.vigor, "vigor", now)
@@ -5204,6 +5252,7 @@ local function attackNext(readied, fatigue, now)
     local style = effectiveStyle(selectedStyle(), readied)
     local name = normalized(hunt.character)
     if style == "spells" then
+        if now < (hunt.dragonDartUntil or 0) then return end
         local profile = characterProfile(name)
         local spell, waiting = chooseAttackSpell(name)
         if waiting then return end
@@ -5716,6 +5765,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     end
 
     if hunt.character ~= name then hunt.fatigueFallback, hunt.weaponKeyword, hunt.oakContainer = nil, nil, nil end
+    if hunt.character ~= name then hunt.dragonVigorUntil, hunt.dragonDartUntil = nil, nil end
     hunt.character, hunt.room = name, roomId()
     hunt.sharedRoom, hunt.shareAll = nil, false
     hunt.allMobs = anyArea
@@ -5821,6 +5871,8 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         hunt.party = previous.party
         hunt.righteousGlobe = previous.righteousGlobe
         hunt.fatigueFallback, hunt.weaponKeyword = previous.fatigueFallback, previous.weaponKeyword
+        hunt.dragonVigorUntil = previous.dragonVigorUntil
+        hunt.dragonDartUntil = previous.dragonDartUntil
         hunt.recovering, hunt.clericVigorActive = previous.recovering, previous.clericVigorActive
     end
     if grindTurning then
@@ -5865,6 +5917,8 @@ function hunt.recoveryState()
         treatReply = hunt.treatReply,
         stripReply = hunt.stripReply,
         fatigueResting = hunt.fatigueResting,
+        dragonVigorUntil = hunt.dragonVigorUntil,
+        dragonDartUntil = hunt.dragonDartUntil,
         psiVigorKnown = hunt.psiVigorKnown, nextPsiPowerCheck = hunt.nextPsiPowerCheck,
         psiVigorReply = hunt.psiVigorReply, psiVigorRetry = hunt.psiVigorRetry,
         knockedDown = hunt.knockedDown,
@@ -6368,7 +6422,7 @@ local ok, err = pcall(function()
     addEvent("gmcp.Room.Info", onRoomChange)
     addEvent("gmcp.Room.WrongDir", function()
         if not hunt.running or hunt.scoutScan then return end
-        if rejectCrowdExit() or hunt.rejectYardWalk(getEpoch()) then return end
+        if hunt.rejectChaseExit(getEpoch(), false) or rejectCrowdExit() or hunt.rejectYardWalk(getEpoch()) then return end
         hunt.pendingDirection = nil
         if hunt.lastAction == "chase" then hunt.pursuit = nil end
     end)
@@ -6479,6 +6533,7 @@ local ok, err = pcall(function()
         discardRuneCounts()
         hunt.righteousGlobe = nil
         hunt.daylightPeriod, hunt.nightScoutPaused = nil, nil
+        hunt.dragonVigorUntil, hunt.dragonDartUntil = nil, nil
         hunt.party = { followers = {} }
         hunt.stop("Disconnected.")
     end)
