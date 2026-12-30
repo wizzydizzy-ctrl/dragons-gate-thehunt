@@ -548,6 +548,17 @@ local function characterIdentity(name, state)
     return combatProfiles.identity(status, displayed, dragonPaths[name])
 end
 
+function hunt.scoutBlockedAtNight()
+    local _, name = vitals()
+    local nameKey = normalized(name)
+    local state = characterHud(nameKey)
+    local _, race = characterIdentity(nameKey, state)
+    if race == "" or race == "leuian" or race == "hithual" or race == "wyrm"
+        or race:find("dragon", 1, true) then return false end
+    local period = hunt.daylightPeriod or (state and state.clock and state.clock.period)
+    return period == "Night"
+end
+
 local function currentClass(name)
     local nameKey = normalized(name)
     return (characterIdentity(nameKey, characterHud(nameKey)))
@@ -2212,7 +2223,8 @@ function hunt.readScout(line)
     if not scan or scan.complete then return false end
     local title = line:match("^%[([%a][^%]]*)%]$")
     local exits = line:match("^Obvious paths:%s*(.*)$") or line:match("^Obvious exits:%s*(.*)$")
-    local missing = line == "There is nothing in that direction!" or line:match("^It's too dark to see anything!")
+    local missing = line == "There is nothing in that direction!" or line == "It's too dark there to see anything."
+        or line:match("^It's too dark to see anything!")
         or line == "You cannot see in that direction." or line == "You can't see in that direction."
     if line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
         scan.discard = true
@@ -4274,6 +4286,7 @@ local function chaseNext()
     if (party and party.leader) or seatedGroupmate() then return end
     local pursuit = hunt.pursuit
     if not pursuit or pursuit.departed or pursuit.origin ~= hunt.room or not hunt.roomClear then return end
+    if hunt.nightScoutPaused then hunt.pursuit = nil; return end
     if hunt.skippedChaseExits[pursuit.direction] then hunt.pursuit = nil; return end
     if hunt.oakPatrol and hunt.oakDirection(pursuit.direction) ~= pursuit.direction then
         hunt.pursuit = nil
@@ -4323,7 +4336,7 @@ local function walkNext(occupied)
             move(direction, "walk")
         end
     end
-    if hunt.scoutEnabled and (not hunt.oakPatrol or hunt.isOakRoom(hunt.roomTitle)) then
+    if hunt.scoutEnabled and not hunt.nightScoutPaused and (not hunt.oakPatrol or hunt.isOakRoom(hunt.roomTitle)) then
         if sitting == true or hunt.lyingDown then
             issue("stand", 2, "stand")
         elseif occupied or not ensureRighteousGlobe() then
@@ -5047,6 +5060,15 @@ end
 
 local function tick()
     if not hunt.running then return end
+    if not hunt.grindTurning then
+        local paused = hunt.scoutBlockedAtNight()
+        if hunt.nightScoutPaused ~= paused then
+            if hunt.scoutEnabled and (paused or hunt.nightScoutPaused) then
+                message(paused and "Nightfall. Switching to normal walking." or "Daybreak. Resuming exit scouting.")
+            end
+            hunt.nightScoutPaused, hunt.scoutRetryAt = paused, nil
+        end
+    end
     local light = DGAutoLight
     if light then
         local waiting, finished = light.waiting(hunt)
@@ -5090,6 +5112,7 @@ local function tick()
         hunt.needsLook, hunt.lookAfter = true, now
     end
     local scan = hunt.scoutScan
+    if scan and hunt.nightScoutPaused then scan.discard = true end
     if scan and not scan.complete then
         if now < scan.deadline then return end
         hunt.scoutScan, hunt.scoutResyncAt = nil, now + settings.scoutDrainDelay
@@ -5099,7 +5122,8 @@ local function tick()
         end
         message("Exit scouting reply incomplete. Refreshing the current room.")
         return
-    elseif scan and (hunt.needsLook or hunt.lowHealthRetreat or (scan.pursuit and scan.pursuit ~= hunt.pursuit)
+    elseif scan and (hunt.nightScoutPaused or hunt.needsLook or hunt.lowHealthRetreat
+        or (scan.pursuit and scan.pursuit ~= hunt.pursuit)
         or (not scan.pursuit and (not hunt.scoutEnabled or not hunt.walk))) then
         hunt.scoutScan = nil
         if scan.discard then hunt.needsLook, hunt.lookAfter = true, now end
@@ -5535,6 +5559,8 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
     hunt.scoutScan, hunt.scoutRetryAt, hunt.scoutResyncAt = nil, nil, nil
+    hunt.daylightPeriod = previous and previous.daylightPeriod or hunt.daylightPeriod
+    hunt.nightScoutPaused = nil
     hunt.scoutPatrol = previous and previous.scoutPatrol or { recent = hunt.room and { hunt.room } or {}, links = {} }
     hunt.skippedChaseExits = {}
     hunt.scoutPassingThrough = previous and previous.room == hunt.room and previous.scoutPassingThrough
@@ -5649,6 +5675,7 @@ function hunt.recoveryState()
         keepOakContainers = hunt.keepOakContainers,
         oakPatrol = hunt.oakPatrol,
         scoutPatrol = hunt.scoutPatrol, scoutPassingThrough = hunt.scoutPassingThrough,
+        daylightPeriod = hunt.daylightPeriod,
         runIns = hunt.runIns,
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap, fixedGroundLoot = hunt.fixedGroundLoot,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
@@ -5754,7 +5781,10 @@ local huntToggles = {
     },
     scout = {
         field = "scoutEnabled",
-        status = function() return hunt.scoutEnabled and "Exit scouting on." or "Exit scouting off." end,
+        status = function()
+            if not hunt.scoutEnabled then return "Exit scouting off." end
+            return hunt.scoutBlockedAtNight() and "Exit scouting paused at night." or "Exit scouting on."
+        end,
         changed = function() hunt.scoutRetryAt = nil end,
     },
     rotate = {
@@ -5883,7 +5913,7 @@ local function showStatusBox(grindCommand)
             local roundtime = math.max(hunt.textReadyAt, hunt.gmcpReadyAt) - now
             if roundtime > 0 then state, detail = "WAITING", ("Game roundtime %.1fs."):format(roundtime)
             elseif hunt.attackReply or hunt.rangeReply then state, detail = "WAITING", "Waiting for a combat reply."
-            elseif hunt.scoutEnabled and (hunt.scoutRetryAt or 0) > now then
+            elseif hunt.scoutEnabled and not hunt.nightScoutPaused and (hunt.scoutRetryAt or 0) > now then
                 state, detail = "WAITING", "Checking nearby rooms again shortly."
             end
         end
@@ -5917,7 +5947,11 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Area", hunt.oakPatrol and "Oak Woods and clearings" or "Any area" }
         rows[#rows + 1] = { "Target mode", hunt.targetMode }
         rows[#rows + 1] = { "Walking", hunt.walk == true }
-        rows[#rows + 1] = { "Exit scouting", hunt.scoutEnabled }
+        if hunt.scoutEnabled and hunt.scoutBlockedAtNight() then
+            rows[#rows + 1] = { "Exit scouting", "Paused at night", "yellow" }
+        else
+            rows[#rows + 1] = { "Exit scouting", hunt.scoutEnabled }
+        end
         local rotating = hunt.weaponRotationEnabled
         if rotating == nil then rotating = "Practice Yard only" end
         rows[#rows + 1] = { "Weapon rotation", rotating }
@@ -6135,6 +6169,13 @@ local ok, err = pcall(function()
     hunt.trigger = registered(tempRegexTrigger([[^(.+)$]], function()
         local line = matches[2]
         local trimmed = line:match("^[%s%c]*(.-)[%s%c]*$")
+        if trimmed:match("^%[%s*Night falls%. The sun has set%.%s*%]$") then
+            hunt.daylightPeriod = "Night"
+            return
+        elseif trimmed:match("^%[%s*Daybreak%. The sun has just risen%.%s*%]$") then
+            hunt.daylightPeriod = "Daytime"
+            return
+        end
         observeCharacter(trimmed)
         observeCorridors(trimmed)
         observeParty(trimmed)
@@ -6258,6 +6299,7 @@ local ok, err = pcall(function()
         if stance then stance.reset() end
         discardRuneCounts()
         hunt.righteousGlobe = nil
+        hunt.daylightPeriod, hunt.nightScoutPaused = nil, nil
         hunt.party = { followers = {} }
         hunt.stop("Disconnected.")
     end)
