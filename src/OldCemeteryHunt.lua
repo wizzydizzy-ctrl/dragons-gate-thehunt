@@ -1553,7 +1553,8 @@ local function parseMobList(list)
             local numbered = position > 1 and position .. suffix .. " " .. keyword or keyword
             local name = entry.name
             if entry.corpse then
-                local skipLoot = oakPriority and (keyword == "eagle" or keyword == "rabbit")
+                local skipLoot = (oakPriority and (keyword == "eagle" or keyword == "rabbit"))
+                    or (hunt.inOrkLair(hunt.room) and name == "cave rat")
                 local slot = (corpseCounts[name] or 0) + 1
                 corpseCounts[name] = slot
                 if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then
