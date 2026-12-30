@@ -3502,6 +3502,12 @@ local function onOutput(line)
         end
         return
     end
+    local light = DGAutoLight
+    if light and light.waitForLocalLight(hunt, line) then
+        hunt.roomReadDeadline, hunt.lookDeadline, hunt.roomReadFailed = nil, nil, nil
+        hunt.readingRoom, hunt.roomClear, hunt.needsLook = false, false, true
+        return
+    end
     if hunt.readingRoom and line:match("^It's too dark to see anything!") then
         hunt.roomObscured = true
     end
@@ -4860,6 +4866,12 @@ end
 
 local function tick()
     if not hunt.running then return end
+    local light = DGAutoLight
+    if light then
+        local waiting, finished = light.waiting(hunt)
+        if waiting then return end
+        if finished and hunt.needsLook then hunt.lookAfter = getEpoch() + 0.5 end
+    end
 
     local data, name = vitals()
     if name ~= hunt.character then hunt.stop("Character changed."); return end
