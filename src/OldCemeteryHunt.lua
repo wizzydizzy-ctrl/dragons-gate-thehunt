@@ -1539,15 +1539,18 @@ local function roomMobEntries(list)
 end
 
 local function oakTargetPriority(keyword)
-    if keyword == "ork" then return 1 end
-    if keyword == "eagle" then return 2 end
-    return 3
+    return keyword == "ork" and 1 or 2
+end
+
+function hunt.isOakEagle(name, keyword)
+    return keyword == "eagle" or name:match("%f[%a]eagle$") ~= nil
 end
 
 local function parseMobList(list)
     local now = getEpoch()
     local found = roomMobEntries(list)
     if not found then hunt.unparsedMobList = true; return end
+    local oakPriority = not hunt.grindTurning and hunt.isOakRoom(hunt.roomTitle)
     local entries, petKeywords, living = {}, {}, {}
     local unknownPet = false
     for _, entry in ipairs(found) do
@@ -1557,7 +1560,7 @@ local function parseMobList(list)
             local petKeyword = monsterKeywords[name] or keyword
             if petKeyword then petKeywords[petKeyword] = true else unknownPet = true end
             for word in name:gmatch("[a-z0-9'-]+") do petKeywords[word] = true end
-        elseif name ~= "mercenary instructor" then
+        elseif name ~= "mercenary instructor" and not (oakPriority and hunt.isOakEagle(name, keyword)) then
             if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then hunt.skeletonRoom = true end
             if not entry.corpse then
                 hunt.livingMobCount = hunt.livingMobCount + 1
@@ -1577,7 +1580,6 @@ local function parseMobList(list)
     end
     local keywordCounts, corpseCounts = {}, {}
     local skeletonCorpses = {}
-    local oakPriority = not hunt.grindTurning and hunt.isOakRoom(hunt.roomTitle)
     local pursuit = hunt.pursuit
     local chasing = not hunt.grindTurning and pursuit and pursuit.destination == hunt.room
     local candidates = chasing and {}
@@ -1598,7 +1600,7 @@ local function parseMobList(list)
             local numbered = position > 1 and position .. suffix .. " " .. keyword or keyword
             local name = entry.name
             if entry.corpse then
-                local skipLoot = (oakPriority and (keyword == "eagle" or keyword == "rabbit"))
+                local skipLoot = (oakPriority and keyword == "rabbit")
                     or (hunt.inOrkLair(hunt.room) and name == "cave rat")
                 local slot = (corpseCounts[name] or 0) + 1
                 corpseCounts[name] = slot
@@ -1847,6 +1849,10 @@ local function handleFlee(line)
     local wandered, wanderDirection = text:match("^the (.+) wanders (%a+)%.$")
     if not opposites[shortDirections[wanderDirection] or wanderDirection] then wandered = nil end
     local leaving = subject or wandered or text:match("^the (.+) turns and runs out via .+!$")
+    if leaving and not hunt.grindTurning and hunt.isOakRoom(hunt.roomTitle) then
+        local name = leaving:gsub("^%d+%a+ ", "")
+        if hunt.isOakEagle(name, monsterKeywords[name]) then return false end
+    end
     if leaving and hunt.forgetRunIn(leaving) then
         refreshTarget()
         return false
@@ -2329,13 +2335,15 @@ function hunt.scoutRoomCount(list, limit, oakRoom)
         if entry.pet then
             pets[entry.keyword or entry.name] = true
             for word in entry.name:gmatch("[a-z0-9'-]+") do pets[word] = true end
-        elseif not entry.corpse and entry.name ~= "mercenary instructor" then
+        elseif not entry.corpse and entry.name ~= "mercenary instructor"
+            and not (oakRoom and hunt.isOakEagle(entry.name, entry.keyword)) then
             living = living + 1
         end
     end
     if living > limit then return nil, nil, true end
     for _, entry in ipairs(entries) do
         if entry.keyword and not entry.pet and not entry.corpse and entry.name ~= "mercenary instructor"
+            and not (oakRoom and hunt.isOakEagle(entry.name, entry.keyword))
             and targetAllowed(classifiedUndead(entry.name, entry.keyword)) then
             local overlapsPet = false
             for word in pairs(pets) do
@@ -2399,8 +2407,10 @@ function hunt.readScout(line)
             if scan.pursuit then
                 entry.exitCount = #hunt.visibleDirections(exits)
                 if scan.pursuit.retried or scan.pursuit.returning then
+                    local oakRoom = hunt.isOakRoom(view.title)
                     for _, mob in ipairs(roomMobEntries(view.mobs or "") or {}) do
-                        if not mob.pet and not mob.corpse and ((scan.pursuit.returning and mob.keyword
+                        if not mob.pet and not mob.corpse and not (oakRoom and hunt.isOakEagle(mob.name, mob.keyword))
+                            and ((scan.pursuit.returning and mob.keyword
                             and targetAllowed(classifiedUndead(mob.name, mob.keyword))) or mob.name == scan.pursuit.description) then
                             entry.pursuedPresent = true
                             break
@@ -4509,6 +4519,7 @@ local function onOutput(line)
         end
 
         local runner = line:lower():match("^an? (.-) runs in from the .+!$")
+        if runner and hunt.isOakRoom(hunt.roomTitle) and hunt.isOakEagle(runner, monsterKeywords[runner]) then return end
         local pursuit = hunt.pursuit
         local ourTarget = pursuit and pursuit.destination == hunt.room and pursuit.description == runner
         if hunt.inScope and runner and monsterKeywords[runner] and not ourTarget then
