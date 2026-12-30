@@ -2068,8 +2068,12 @@ local function groundLootKeyword(name)
     return observed or groundLootKeywords[name] or objectKeywords[name] or lastWord
 end
 
+function hunt.inWetBar()
+    return hunt.room == 1776 or hunt.roomTitle == "Haunted House, Wet Bar"
+end
+
 local function lootKeyword(name, anyDrop)
-    if name == "bar" or isFoodOrDrink(name) then return end
+    if name == "bar" or (name == "wet bar" and hunt.inWetBar()) or isFoodOrDrink(name) then return end
     if name:match("%f[%a]coins?$") then return "coin" end
     local keyword = groundLootKeyword(name)
     if keyword and not excludedLootWords[keyword] and (priorityLoot[keyword] or anyDrop) then return keyword end
@@ -2102,6 +2106,7 @@ local function maySelectLoot(item, word)
 end
 
 function hunt.isFixedGroundLoot(name)
+    if (name == "bar" or name == "wet bar") and hunt.inWetBar() then return true end
     local fixed = hunt.fixedGroundLoot[hunt.room]
     return fixed and fixed[name] == true
 end
@@ -2122,6 +2127,7 @@ local function chooseLootWord(name, keyword)
     local function usable(word, unique)
         if not word or #word < 2 or misses[word] or (knownMisses and knownMisses[word])
             or excludedLootWords[word] then return false end
+        if hunt.inWetBar() and (("bar"):sub(1, #word) == word or ("wet"):sub(1, #word) == word) then return false end
         if sharedLootWords and sharedLootWords.rejected and sharedLootWords.rejected("pickup", name, word) then return false end
         for _, item in ipairs(hunt.groundGear) do
             if item ~= name and (unique or isFoodOrDrink(item)
