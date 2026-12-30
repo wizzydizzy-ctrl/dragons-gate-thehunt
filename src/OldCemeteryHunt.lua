@@ -191,18 +191,24 @@ local function runeKey(name)
 end
 
 local spellsByName, spellRunes, distributions = {}, {}, {}
-for id = 1, #catalog.records do
-    local spell = catalog.records[id]
-    local key = spell.name:lower()
-    if not spellsByName[key] then spellsByName[key] = {} end
-    table.insert(spellsByName[key], spell)
-    local runes = {}
-    for _, label in ipairs(spell.runes or {}) do
-        local name = label:match("^%d+%s+–%s+(.+)$")
-        if name then runes[#runes + 1] = runeKey(name) end
+function hunt.refreshSpellCatalog()
+    if hunt.spellRecords == catalog.records then return end
+    hunt.spellRecords = catalog.records
+    spellsByName, spellRunes = {}, {}
+    for _, spell in ipairs(hunt.spellRecords) do
+        local key = spell.name:lower()
+        if not spellsByName[key] then spellsByName[key] = {} end
+        table.insert(spellsByName[key], spell)
+        local runes = {}
+        for _, label in ipairs(spell.runes or {}) do
+            local name = label:match("^%d+%s+–%s+(.+)$")
+            if name then runes[#runes + 1] = runeKey(name) end
+        end
+        spellRunes[spell] = runes
     end
-    spellRunes[spell] = runes
 end
+
+hunt.refreshSpellCatalog()
 
 local function rollDistribution(dice, sides)
     local key = dice .. "d" .. sides
@@ -579,6 +585,7 @@ local function normalized(value)
 end
 
 local function characterHud(name)
+    if packaged and packaged.game then return packaged.game.characterState(name) end
     local controller = DGHUD and DGHUD.controller
     local state = controller and controller.last_state
     if state and state.character and normalized(state.character.name) == name then return state, controller end
@@ -616,8 +623,13 @@ function hunt.scoutBlockedAtNight()
     local nameKey = normalized(name)
     local state = characterHud(nameKey)
     local _, race = characterIdentity(nameKey, state)
-    if race == "" or race == "leuian" or race == "hithual" or race == "wyrm"
-        or race:find("dragon", 1, true) then return false end
+    local hasNightVision = combatProfiles.hasNightVision
+    if race == "" then return false end
+    if hasNightVision then
+        if hasNightVision(race) then return false end
+    elseif race == "leuian" or race == "hithual" or race == "wyrm" or race:find("dragon", 1, true) then
+        return false
+    end
     return hunt.gameIsNight(state) == true
 end
 
@@ -6317,6 +6329,7 @@ local function tick()
 end
 
 function hunt.start(allMobs, readyAt, grindTurning, previous)
+    hunt.refreshSpellCatalog()
     local anyArea = allMobs == true
     local data, name = vitals()
     if type(name) ~= "string" or not name:match("^[A-Za-z][A-Za-z'%-]*$") then

@@ -1,13 +1,15 @@
-local config, data, makeEngine, makeUpdater, makeDigest, makeStatusBox, makeStance, makeAbbreviations = ...
+local config, data, makeEngine, makeUpdater, makeDigest, makeStatusBox, makeStance, makeAbbreviations, makeCoreClient, makeGameData = ...
+local coreClient = makeCoreClient and makeCoreClient()
 local name = config.name
 local command = name:lower()
 local root = getMudletHomeDir() .. "/DragonGateCombat" .. (config.localData and "Local" or "")
 local package = {
     name = name, commandName = command, version = config.version, repository = config.repository,
-    directory = root .. "/" .. name,
+    directory = root .. "/" .. name, localData = config.localData,
 }
 
 -- A player can retain private catalogs across updates by placing them in the profile.
+local privateSpells
 if not config.localData then
     for _, catalog in ipairs({"DragonGateSpellCatalog", "DragonGateMonsterCatalog", "DragonGateObjectCatalog"}) do
         local path = root .. "/LocalCatalogs/" .. catalog .. ".lua"
@@ -15,6 +17,7 @@ if not config.localData then
             local ok, rows = pcall(dofile, path)
             if ok and type(rows) == "table" then
                 data[catalog] = rows
+                if catalog == "DragonGateSpellCatalog" then privateSpells = true end
             else
                 echo("\n[" .. name .. "] Could not read " .. catalog .. ". Using the bundled catalog.\n")
             end
@@ -80,6 +83,15 @@ if data.DragonGateLootValues and not config.localData then
     data.DragonGateLootValues = sharedLootTable("values", data.DragonGateLootValues)
 end
 
+local game = coreClient.fields("game", makeGameData())
+if not config.localData then
+    data.DragonGateCombatProfiles = coreClient.fields("combatProfiles", data.DragonGateCombatProfiles)
+    data.DragonGateGearReplacement = coreClient.fields("gearReplacement", data.DragonGateGearReplacement)
+    if not privateSpells then
+        data.DragonGateSpellCatalog = coreClient.fields("spellCatalog", data.DragonGateSpellCatalog)
+    end
+end
+
 local settings = readJSON("settings.json")
 local profiles = data.DragonGateCombatProfiles
 local engine
@@ -142,7 +154,7 @@ end
 if data.DragonGateLootWords and not (DGSharedLootWords and DGSharedLootWords.rejected) then
     DGSharedLootWords = data.DragonGateLootWords()
 end
-engine = makeEngine({ name = name, data = data, claim = claim, loadSettings = loadSettings, statusBox = makeStatusBox(), version = package.version, stance = makeStance(),
+engine = makeEngine({ name = name, data = data, game = game, claim = claim, loadSettings = loadSettings, statusBox = coreClient.call("statusBox", makeStatusBox()), version = package.version, stance = (coreClient.module("makeStance", makeStance))(),
     sharedLootWords = DGSharedLootWords })
 for field in pairs(savedFields) do defaults[field] = engine[field] end
 
@@ -187,9 +199,10 @@ function package.savePrevious(path, version)
     if bytes and #bytes <= 10485760 then writeJSON("previous.json", { version = version, sha256 = digest.hex(bytes) }) end
 end
 function package.previous() return readJSON("previous.json") end
-local updater = makeUpdater(package, digest)
+local updater = coreClient and coreClient.updater(package, makeUpdater, digest)
+    or makeUpdater(package, digest)
 
-local abbreviate = makeAbbreviations()
+local abbreviate = coreClient.call("abbreviate", makeAbbreviations())
 local styles = "auto status/stats claws bite weapon spells ma brawl missile"
 
 function package.setStyle(style, subtype)

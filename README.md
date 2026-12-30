@@ -102,6 +102,8 @@ Once all three weapon skills are ready to train, rotation checks your skill repo
 
 Weapon rotation starts automatically in the Practice Yard. Use `thehunt rotate on` to enable it across hunting areas, or `thehunt rotate off` to disable it. Typing `thehunt rotate` flips the setting. The setting is saved by race and class and shown in `thehunt status`.
 
+With [Dragon’s Gate Core](https://github.com/wizzydizzy-ctrl/dragons-gate-core) installed, `dgcore status` includes this package and `dgcore update` updates it along with the other installed automations.
+
 ## Build from source
 
 ```bash

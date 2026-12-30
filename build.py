@@ -99,6 +99,7 @@ def build(name, version, output, local_data=False):
     initializer += f"start({{{config}}}, {{\n" + "\n".join(data) + "\n}, "
     initializer += ",\n".join(lua_function(path) for path in (
         source_path(engine), HERE / "updater.lua", HERE / "sha256.lua", HERE / "StatusBox.lua", HERE / "CombatStance.lua", HERE / "CommandAbbreviations.lua",
+        HERE / "CoreClient.lua", HERE / "GameData.lua",
     )) + ")\n"
     if not local_data and ("/Users/" in initializer or "docs.google.com/spreadsheets" in initializer):
         raise ValueError("The release contains a local path or a nonpublic source link.")
@@ -129,7 +130,7 @@ def build(name, version, output, local_data=False):
 def export(name, destination):
     repo, engine, _, description = PACKAGES[name]
     destination.mkdir(parents=True, exist_ok=True)
-    for path in ("build.py", "package.lua", "installer.lua", "updater.lua", "sha256.lua", "StatusBox.lua", "CombatStance.lua", "CommandAbbreviations.lua", "NOTICE.txt"):
+    for path in ("build.py", "package.lua", "installer.lua", "updater.lua", "sha256.lua", "StatusBox.lua", "CombatStance.lua", "CommandAbbreviations.lua", "CoreClient.lua", "GameData.lua", "NOTICE.txt"):
         shutil.copy2(HERE / path, destination / path)
     shutil.copytree(HERE / "data", destination / "data", dirs_exist_ok=True)
     (destination / "src").mkdir(exist_ok=True)
