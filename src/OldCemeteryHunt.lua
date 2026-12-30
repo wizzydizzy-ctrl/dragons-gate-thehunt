@@ -137,6 +137,7 @@ local settings = {
     fightWhileRecoveringAbove = 0.50,
     clearRoomFatigue = 20,
     combatFatigue = 5,
+    dragonCombatVigorFatigue = 10,
     restoreStyleAbove = 0.90,
     spellRetry = 12,      -- Minimum seconds between attempts of the same spell
     reserveWeaves = 10,
@@ -150,7 +151,7 @@ local settings = {
     scoutNightStarts = 20,
     scoutDayStarts = 6,
     dragonVigorPulseWindow = 18,
-    dragonDartFlightWindow = 6,
+    dragonDartFlightWindow = 9,
     combatReplyTimeout = 10,
     defendRetryDelay = 8,
     snarlingCorpseMemory = 120,
@@ -1334,6 +1335,7 @@ local function onRoomChange()
         hunt.pursuit = nil
     end
     hunt.room = id
+    hunt.dragonDartUntil = nil
     hunt.roomTitle = nil
     if hunt.lowHealthRetreat then hunt.lowHealthRetreat.noExitNotice = nil end
     hunt.inScope, hunt.readingRoom = false, false
@@ -5569,9 +5571,15 @@ local function tick()
 
     if not grindTurning and hunt.inScope and not healingUrgently then
         if hunt.prayer or (hunt.psiVigorReply and now < hunt.psiVigorReply) then return end
-        if lowFatigue and hunt.target and not hunt.roomClear and not hunt.needsLook then
-            hunt.recoverFatigue(name, fatigue, canCast, now, true)
-            return
+        if hunt.target and not hunt.roomClear and not hunt.needsLook then
+            if lowFatigue then
+                hunt.recoverFatigue(name, fatigue, canCast, now, true)
+                return
+            elseif isDragon and fatigue and fatigue <= settings.dragonCombatVigorFatigue and canCast
+                and now >= math.max(hunt.dragonVigorUntil or 0, hunt.nextVigor)
+                and hunt.recoverFatigue(name, fatigue, canCast, now, false) then
+                return
+            end
         end
     end
 
