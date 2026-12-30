@@ -1420,6 +1420,7 @@ local function parseMobList(list)
             local numbered = position > 1 and position .. suffix .. " " .. keyword or keyword
             local name = entry.name
             if entry.corpse then
+                local skipLoot = oakPriority and (keyword == "eagle" or keyword == "rabbit")
                 local slot = (corpseCounts[name] or 0) + 1
                 corpseCounts[name] = slot
                 if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then
@@ -1433,7 +1434,7 @@ local function parseMobList(list)
                         hunt.corpse, hunt.grindCorpse = numbered, { name = name, slot = slot }
                     end
                 elseif not hunt.grindTurning and hunt.stripEnabled and not hunt.corpse and not hunt.stripTried[numbered]
-                    and not (oakPriority and keyword == "eagle") and slot > (hunt.strippedCorpses[name] or 0) then
+                    and not skipLoot and slot > (hunt.strippedCorpses[name] or 0) then
                     hunt.corpse = numbered
                 end
             else

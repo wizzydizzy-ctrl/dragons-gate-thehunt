@@ -45,7 +45,7 @@ thehunt rollback
 - Stows broken armor, mail, shields, bucklers, and similar protective gear in an accessible backpack, then equips an intact spare from your inventory or backpack. It verifies the equipped item before resuming and gives urgent healing priority.
 - Can walk through normal exits, avoid immediately doubling back, and follow a fleeing target when appropriate. It skips exits that return to the same room. Walking starts off. `cemhunt start` limits the hunt to the Old Cemetery.
 - When auto-walking enters Oak Woods, Woodland Clearing, or Large Grassland Clearing, it uses the loaded Mudlet map to stay there and favors the least recently visited rooms. If it leaves, it looks for a mapped route back. `thehunt area oak` enables this patrol from outside the area, `thehunt area any` allows all areas for the session, and `thehunt area auto` restores automatic detection.
-- In the Oak Woods area, orks are the first combat priority and eagles are second. Eagle corpses are skipped when stripping.
+- In the Oak Woods area, orks are the first combat priority and eagles are second. Eagle and rabbit corpses are skipped when stripping.
 - Respects other players in the room through its group and sharing settings. It can pause combat around other players and pass through when walking is enabled.
 - Retries an incomplete room view once. If it still cannot confirm the room, `thehunt status` identifies the wait. A new `look` or room entry can resume the hunt.
 - A grouped Heart Cleric checks sooner when a teammate joins or takes a heavy hit. Checks are spaced out when the group is stable, and a check still runs when the fight ends.
