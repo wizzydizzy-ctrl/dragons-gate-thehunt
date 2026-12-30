@@ -1358,6 +1358,7 @@ local function onRoomChange()
     if not hunt.running then return end
     local id = roomId()
     if id == hunt.room then return end
+    hunt.finishDaylightShield()
     hunt.sharedRoom = nil
     local movement = hunt.pendingDirection
     hunt.lastDirection = movement and movement.room == hunt.room and movement.direction or nil
@@ -2590,6 +2591,7 @@ hunt.lairPackWords = {
 
 function hunt.lairPackSelector(inventory, item)
     local name = item.name
+    if hunt.isPersonalHandGear(name) then return end
     local packing = hunt.lairLoot
     local misses = packing.misses and packing.misses[name] or {}
     local catalog = itemSelectors[name] or {}
@@ -3207,6 +3209,7 @@ local function observeContainerWork(line, prompt)
             nextStage = "done"
         elseif (stage ~= "nest" and (stored or lowered:match("^you must .- first[!.]$")
             or lowered:find("you are wearing", 1, true) or lowered:find("you are holding", 1, true)
+            or lowered == "you need to unready that before putting it away."
             or lowered:find("in your inventory", 1, true)))
             or lowered:match("^you cannot put") or lowered:match("^you can't put")
             or full or lowered:find("into itself", 1, true)
@@ -4146,6 +4149,220 @@ do
     end
 end
 
+do
+    local lightWords = {lantern = true, lantarn = true, lamp = true, torch = true}
+    local shieldWords = {shield = true, buckler = true, targe = true}
+
+    local function word(name)
+        return name:match("([a-z]+)$")
+    end
+
+    local function lightBase(name)
+        return (name:gsub("^glowing ", ""):gsub("^flaming ", ""):gsub("^burning ", ""):gsub("^lit ", ""))
+    end
+
+    local function shieldBase(name)
+        return (name:gsub("^damaged ", ""):gsub("^worn ", ""))
+    end
+
+    function hunt.isPersonalHandGear(name)
+        return hunt.personalLight[lightBase(name)] or hunt.personalShield == shieldBase(name)
+    end
+
+    function hunt.finishDaylightShield(note)
+        local work = hunt.daylightShield
+        if not work then return end
+        hunt.daylightShield = nil
+        if hunt.lastAction == "daylight shield" then releaseActionDelay() end
+        if work.removed then
+            hunt.needsLook, hunt.lookAfter = true, getEpoch() + 0.25
+            if hunt.weaponPractice then hunt.weaponPractice.inventory = nil end
+        end
+        if note then message(note) end
+    end
+
+    local function request(work, command, stage, expected)
+        work.stage, work.expected, work.deadline = stage, expected, getEpoch() + 8
+        work.sending = true
+        issue(command, 1, "daylight shield")
+        work.sending = nil
+        return true
+    end
+
+    local function shieldChoice(items)
+        local fallback, counts = nil, {}
+        for _, item in ipairs(items) do
+            local keyword = word(item)
+            if shieldWords[keyword] then
+                local ordinal = (counts[keyword] or 0) + 1
+                counts[keyword] = ordinal
+                if not item:match("^broken ") and not item:match("^ruined ") then
+                    local candidate = {name = item, selector = ordinal == 1 and keyword or ordinal .. " " .. keyword}
+                    if shieldBase(item) == hunt.personalShield then return candidate end
+                    fallback = fallback or candidate
+                end
+            end
+        end
+        return fallback
+    end
+
+    function hunt.stepDaylightShield(data)
+        local work = hunt.daylightShield
+        local mode = selectedStyle()
+        local training = (mode == "weapon" or mode == "auto") and not hunt.practiceStyle
+            and (data.weapon_readied == true or hunt.weaponRotationEnabled == true
+                or (mode == "weapon" and hunt.inMercenaryYard()))
+        if not work.removed and (not training or data.shield_readied == true) then
+            hunt.finishDaylightShield()
+            return false
+        end
+        if work.night == nil then return request(work, "time", "time") end
+        if not work.removed and (work.night or hunt.daylightPeriod == "Night") then
+            hunt.finishDaylightShield()
+            return false
+        end
+        if not work.inventory then
+            work.items, work.section, work.light, work.packs = {}, nil, nil, 0
+            return request(work, "inventory", "inventory")
+        end
+        if not work.light and not work.removed then hunt.finishDaylightShield(); return false end
+        if work.packs ~= 1 or work.locked then
+            hunt.finishDaylightShield("Daylight shield swap needs one accessible backpack.")
+            return false
+        end
+        if work.closed then return request(work, "open backpack", "open") end
+        if not work.shield then
+            work.shield = shieldChoice(work.items)
+            if work.shield then
+                work.shieldCarried = true
+            elseif not work.inside then
+                return request(work, "look in backpack", "pack")
+            else
+                work.shield = shieldChoice(work.inside)
+                if not work.shield then
+                    hunt.finishDaylightShield("No usable shield in inventory or backpack. Keeping the light.")
+                    return false
+                end
+            end
+        end
+        if not work.removed then
+            local keyword = word(work.light)
+            for _, item in ipairs(work.items) do
+                if word(item) == keyword then
+                    hunt.finishDaylightShield("Could not distinguish the readied light from a carried copy.")
+                    return false
+                end
+            end
+            return request(work, "remove " .. keyword, "remove", work.light)
+        end
+        if not work.stowed then
+            return request(work, "put " .. word(work.removed) .. " in backpack", "stow", work.removed)
+        end
+        if not work.shieldCarried then
+            return request(work, "get " .. work.shield.selector .. " from backpack", "get", work.shield.name)
+        end
+        return request(work, "wear " .. work.shield.selector, "wear", work.shield.name)
+    end
+
+    function hunt.observeDaylightShield(line, now)
+        local lower = line:lower()
+        local removedLight = lower:match("^you extinguish your (.+)%.$")
+        local lit = removedLight or lower:match("^you light the (.+)%.$")
+        if lit and lightWords[word(lit)] then hunt.personalLight[lightBase(lit)] = true end
+        local worn = lower:match("^you strap the (.+) to your left arm%.$")
+        local handGear = worn or lower:match("^you remove your (.+)%.$")
+        if handGear and shieldWords[word(handGear)] and not handGear:match("^broken ") then
+            hunt.personalShield = shieldBase(handGear)
+        end
+
+        local work = hunt.daylightShield
+        if not work or not work.deadline then
+            local item, slot = gearReplacement.inventoryItem(lower)
+            if item and slot == "(left hand)" and lightWords[word(item)] then
+                hunt.personalLight[lightBase(item)] = true
+            elseif item and slot == "(shield arm)" and shieldWords[word(item)] and not item:match("^broken ") then
+                hunt.personalShield = shieldBase(item)
+            end
+            return
+        end
+        local stage, expected = work.stage, work.expected
+        local delay = tonumber(lower:match("^%[([%d.]+) sec%. delay%]$"))
+        if delay then work.deadline = math.max(work.deadline, now + delay + 8); return end
+        local confirmed
+        if stage == "time" then
+            local hour = tonumber(lower:match("^today is .-%. the time is (%d%d?):%d%d%.$"))
+            if hour then
+                work.night = hour < settings.scoutDayStarts or hour >= settings.scoutNightStarts
+                hunt.daylightPeriod = work.night and "Night" or "Daytime"
+                confirmed = true
+            end
+        elseif stage == "inventory" then
+            if lower == "items equipped:" then work.section = "equipped"
+            elseif lower == "items carried:" and work.section == "equipped" then work.section = "carried"
+            elseif lower:match("^your inventory totals ") and work.section == "carried" then
+                work.inventory, confirmed = true, true
+            elseif work.section then
+                local item, slot = gearReplacement.inventoryItem(lower)
+                if item and work.section == "equipped" and slot == "(left hand)" and lightWords[word(item)] then
+                    work.light = item
+                    hunt.personalLight[lightBase(item)] = true
+                elseif item and work.section == "carried" then
+                    local quantity = tonumber(item:match("^(%d+) ")) or 1
+                    item = item:gsub("^%d+%s+", "")
+                    if word(item) == "backpack" then
+                        work.packs = work.packs + quantity
+                        work.closed, work.locked = item:match("^closed "), item:match("^locked ")
+                    end
+                    for _ = 1, math.min(quantity, 25) do work.items[#work.items + 1] = item end
+                end
+            end
+        elseif stage == "pack" then
+            local contents = lower:match("^inside the .-backpack you see (.+)$")
+            if contents then work.contents = contents
+            elseif work.contents and line:match("^[a-z]") then work.contents = work.contents .. " " .. lower end
+            if lower == "there is nothing inside that." then work.inside = {}
+            elseif work.contents and work.contents:sub(-1) == "." then
+                work.inside = {}
+                local list = work.contents:sub(1, -2):gsub(",?%s+and%s+(an?%s+)", ", %1")
+                for label in list:gmatch("[^,]+") do
+                    local count, name = label:match("^%s*(%d+)%s+(.+)")
+                    for _ = 1, math.min(tonumber(count) or 1, 25) do
+                        work.inside[#work.inside + 1] = gearReplacement.itemName(name or label)
+                    end
+                end
+            end
+            confirmed = work.inside ~= nil
+        elseif stage == "open" and (lower:match("^you open .-backpack%.$") or lower == "but it's already opened!") then
+            work.closed, confirmed = nil, true
+        elseif stage == "remove" then
+            local item = removedLight or lower:match("^you remove your (.+)%.$") or lower:match("^you unready your (.+)%.$")
+            if item and lightBase(item) == lightBase(expected) then
+                work.removed, confirmed = lightBase(item), true
+            end
+        elseif stage == "stow" and lower:match("^you place the (.+) within your .-backpack%.$") == expected then
+            work.stowed, confirmed = true, true
+        elseif stage == "get" and lower:match("^you remove the (.+) from your .-backpack%.$") == expected then
+            hunt.personalShield = shieldBase(expected)
+            -- Read the carried slots again because the pack's ordinal can differ.
+            work.inventory, work.shield, work.contents, work.inside, confirmed = nil, nil, nil, nil, true
+        elseif stage == "wear" and worn == expected then
+            return hunt.finishDaylightShield("Daylight equipment set. Wearing " .. worn .. ".")
+        end
+        if confirmed then
+            work.deadline = nil
+            return releaseActionDelay()
+        end
+        if lower == "i don't see what you are referring to." or lower:match("^you can['n]?t ")
+            or lower:match("^you don't have ") or lower:match("^you have no ")
+            or lower:match("^you need to unready") or lower:match("^there is not enough room")
+            or lower:match("^no room ") or lower:match("^you must stand")
+            or lower == "it's locked!" or lower == "** command queue cleared."
+            or lower:match("^%* type%-ahead queue full") then
+            hunt.finishDaylightShield("Daylight shield swap skipped. " .. line)
+        end
+    end
+end
+
 local function onOutput(line)
     line = line:match("^[%s%c]*(.-)[%s%c]*$")
     local now = getEpoch()
@@ -4158,6 +4375,7 @@ local function onOutput(line)
         return
     end
     if hunt.readScout(line) then return end
+    hunt.observeDaylightShield(line, now)
     hunt.gear:observe(line, now)
     if not hunt.running then return end
     local wasAtReserve = hunt.gearInventoryFull
@@ -6028,6 +6246,11 @@ local function tick()
         return
     end
     local pendingLoot = hunt.pickupRequest
+    local equipment = hunt.daylightShield
+    if equipment and equipment.deadline then
+        if now < equipment.deadline then return end
+        hunt.finishDaylightShield("Daylight shield swap timed out on " .. equipment.stage .. ". Check inventory.")
+    end
     local lootDeadline = (pendingLoot and pendingLoot.deadline) or (hunt.lootSwap and hunt.lootSwap.deadline)
         or (hunt.containerWork and hunt.containerWork.waiting)
     if lootDeadline then
@@ -6149,6 +6372,9 @@ local function tick()
     end
     if hunt.lowHealthRetreat
         and hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMonsterLimit) then return end
+    if hunt.daylightShield and not hunt.needsLook and not hunt.readingRoom and not occupied
+        and not hunt.lowHealthRetreat and not hunt.knockedDown and not sitting
+        and not hunt.containerWork and hunt.stepDaylightShield(data) then return end
     if hunt.oakPatrol and not hunt.inScope and hunt.roomTitle and not hunt.readingRoom
         and hunt.walk and not following then
         if hunt.needsLook then
@@ -6430,6 +6656,10 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     end
     if hunt.character ~= name then hunt.dragonVigorUntil, hunt.dragonDartUntil = nil, nil end
     if previous and previous.dragonPath then dragonPaths[normalized(name)] = previous.dragonPath end
+    local class, race = characterIdentity(normalized(name), characterHud(normalized(name)))
+    hunt.personalLight = previous and previous.personalLight or (hunt.character == name and hunt.personalLight) or {}
+    hunt.personalShield = previous and previous.personalShield or (hunt.character == name and hunt.personalShield) or nil
+    hunt.daylightShield = not grindTurning and class == "fighter" and race == "monitanian" and {} or nil
     hunt.character, hunt.room = name, roomId()
     hunt.sharedRoom, hunt.shareAll = nil, false
     hunt.allMobs = anyArea
@@ -6575,7 +6805,7 @@ function hunt.recoveryState()
         keepOakContainers = hunt.keepOakContainers,
         oakPatrol = hunt.oakPatrol,
         scoutPatrol = hunt.scoutPatrol, scoutPassingThrough = hunt.scoutPassingThrough,
-        daylightPeriod = hunt.daylightPeriod,
+        daylightPeriod = hunt.daylightPeriod, personalLight = hunt.personalLight, personalShield = hunt.personalShield,
         chaseReturns = hunt.chaseReturns,
         runIns = hunt.runIns,
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap, fixedGroundLoot = hunt.fixedGroundLoot,
@@ -7121,6 +7351,13 @@ local ok, err = pcall(function()
         command = normalized(command)
         local verb = command:match("^%a+")
         local direction = shortDirections[command] or command
+        local swap = hunt.daylightShield
+        if hunt.running and swap and swap.stage and not swap.sending
+            and (verb == "get" or verb == "put" or verb == "wear" or verb == "ready" or verb == "remove"
+                or verb == "unready" or verb == "open" or verb == "close" or verb == "drop"
+                or verb == "take" or verb == "give" or verb == "throw" or verb == "shop") then
+            hunt.finishDaylightShield("Another inventory command interrupted the daylight shield swap.")
+        end
         if hunt.scoutScan and not hunt.sendingScout
             and (verb == "look" or verb == "l" or opposites[direction] or verb == "go" or command == "q c") then
             hunt.scoutScan.discard = true
