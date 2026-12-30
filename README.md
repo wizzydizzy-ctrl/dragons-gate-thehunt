@@ -21,6 +21,8 @@ The same line installs TheHunt on a fresh profile, upgrades the older local alia
 
 ## Commands
 
+After the script name, use a unique prefix of at least three letters or a singular or plural form. For example, try `thehunt walk`, `thehunt item on`, or `thehunt loo coi off`. Ambiguous prefixes list the available choices.
+
 Type `thehunt` to start or stop. Use `thehunt status` to check the session. Explicit `start` and `stop` commands also work.
 
 ```text
