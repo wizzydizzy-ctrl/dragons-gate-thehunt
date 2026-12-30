@@ -933,7 +933,7 @@ local function roomOccupied()
     local allowOthers = hunt.grindTurning or hunt.shareAll
     local function notePlayer(name, class)
         name = normalized(name)
-        if name ~= "" and name == ownName then return end
+        if name ~= "" and (name == ownName or (hunt.departedPlayers and hunt.departedPlayers[name])) then return end
         if name ~= "" and party and (party.leader == name or party.followers[name]) then
             groupmates[name] = true
             class = normalized(class)
@@ -1279,6 +1279,7 @@ local function onRoomChange()
     hunt.finishedGroupRest = false
     hunt.otherPlayers, hunt.sawOtherPlayer = false, false
     hunt.roomPlayers, hunt.playerList, hunt.restingRoomPlayers, hunt.roomHealers = nil, nil, {}, {}
+    hunt.runIns, hunt.runInSlots, hunt.departedPlayers = {}, {}, {}
     resetRoomActions()
     local remembered = hunt.snarlingCorpses[id]
     if remembered and getEpoch() < remembered.expires then
@@ -1371,7 +1372,7 @@ local function parseMobList(list)
     list = list:lower():gsub("%s+", " "):gsub("%s*%.%s*$", "")
     local entryStart = "(the %d+%a+%s+)"
     list = list:gsub(",?%s+and%s+" .. entryStart, "\n%1"):gsub(",%s+" .. entryStart, "\n%1")
-    local entries, petKeywords = {}, {}
+    local entries, petKeywords, living = {}, {}, {}
     local unknownPet = false
     for part in list:gmatch("[^\n]+") do
         local ordinal, description = part:match("^%s*the (%d+%a+)%s+(.-)%s*$")
@@ -1392,8 +1393,14 @@ local function parseMobList(list)
                 for word in name:gmatch("[a-z0-9'-]+") do petKeywords[word] = true end
             elseif name ~= "mercenary instructor" then
                 if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then hunt.skeletonRoom = true end
-                if not corpse then hunt.livingMobCount = hunt.livingMobCount + 1 end
-                if keyword then entries[#entries + 1] = { name = name, keyword = keyword, ordinal = ordinal, corpse = corpse } end
+                if not corpse then
+                    hunt.livingMobCount = hunt.livingMobCount + 1
+                    living[name] = (living[name] or 0) + 1
+                end
+                if keyword then
+                    entries[#entries + 1] = { name = name, keyword = keyword, ordinal = ordinal, corpse = corpse,
+                        livingPosition = not corpse and living[name] }
+                end
             end
         else
             hunt.unparsedMobList = true
@@ -1401,6 +1408,12 @@ local function parseMobList(list)
     end
 
     if unknownPet or hunt.unparsedMobList then return end
+    local runIns = hunt.runIns
+    hunt.runInSlots = {}
+    for name, count in pairs(runIns) do
+        local present = living[name] or 0
+        runIns[name] = present > 0 and math.min(count, present) or nil
+    end
     local keywordCounts, corpseCounts = {}, {}
     local skeletonCorpses = {}
     local oakPriority = not hunt.grindTurning and hunt.isOakRoom(hunt.roomTitle)
@@ -1447,7 +1460,10 @@ local function parseMobList(list)
                 local priority = oakPriority and ((keyword == "ork" and 1) or (keyword == "eagle" and 2) or 3) or 1
                 local retryAt = hunt.rejectedTargets[numbered]
                 local identity = ordinal .. " " .. name
-                if hunt.aggressionBlocked[identity] or hunt.deadTurnCommands[identity] == numbered
+                -- Running arrivals appear after the mobs of the same name already in the room.
+                local runIn = runIns[name] and entry.livingPosition > living[name] - runIns[name]
+                if runIn then hunt.runInSlots[identity] = true end
+                if runIn or hunt.aggressionBlocked[identity] or hunt.deadTurnCommands[identity] == numbered
                     or (hunt.grindTurning and hunt.notTurnable[name]) or not targetAllowed(isUndead) then
                     hunt.walkPastBlocked = true
                 elseif retryAt and retryAt > now then
@@ -1561,6 +1577,16 @@ local function releaseRankDelay()
     releaseActionDelay(settings.rankReplyDelay)
 end
 
+function hunt.forgetRunIn(subject)
+    local identity = combatantIdentity(subject)
+    local name = subject:gsub("^%d+%a+ ", "")
+    if not hunt.runIns[name] then return false end
+    if not hunt.runInSlots[identity] and (hunt.liveCounts[name] or 0) > hunt.runIns[name] then return false end
+    local remaining = hunt.runIns[name] - 1
+    hunt.runIns[name] = remaining > 0 and remaining or nil
+    return true
+end
+
 local function handleFlee(line)
     local text = line:lower()
     if hunt.grindTurning and text:match("^the .+ turns and runs out via .+!$") then
@@ -1569,6 +1595,11 @@ local function handleFlee(line)
         return true
     end
     local subject, direction = text:match("^the (.+) turns and runs (%a+)!$")
+    local leaving = subject or text:match("^the (.+) turns and runs out via .+!$")
+    if leaving and hunt.forgetRunIn(leaving) then
+        refreshTarget()
+        return false
+    end
     if not subject or (hunt.target and not matchesTarget(subject)) then return false end
 
     direction = shortDirections[direction] or direction
@@ -2471,6 +2502,8 @@ local function handleDeath(line)
     hunt.rejectedTargets, hunt.pickupTried = {}, {}
     local dead = line:lower():match("^but the (.+) is dead!$")
         or line:lower():match("^the (.-) scrabbles at the ground and squeals before becoming still%.$")
+    local fallen = dead or line:lower():match("^the (.+) just died%.$")
+    if fallen then hunt.forgetRunIn(fallen) end
     if dead and hunt.attackReply and combatantIdentity(dead) == hunt.attackReply.identity then
         hunt.attackReply, hunt.attackReplyMisses = nil, 0
     end
@@ -3197,6 +3230,28 @@ local function onOutput(line)
         hunt.loopExits[hunt.room] = loops
     end
 
+    if not hunt.grindTurning then
+        local player, action = line:match("^(" .. characterWord .. ") (just .+)$")
+        if not player then player, action = line:match("^(" .. characterWord .. "), .-, (just .+)$") end
+        if action and action:match("^just went .+%.$") then
+            local key = normalized(player)
+            hunt.departedPlayers[key], hunt.restingRoomPlayers[key] = true, nil
+            if hunt.inScope then refreshTarget() end
+        elseif action and action:match("^just entered .+%.$") then
+            hunt.departedPlayers[normalized(player)] = nil
+            if hunt.inScope then refreshTarget() end
+        end
+
+        local runner = line:lower():match("^an? (.-) runs in from the .+!$")
+        local pursuit = hunt.pursuit
+        local ourTarget = pursuit and pursuit.destination == hunt.room and pursuit.description == runner
+        if hunt.inScope and runner and monsterKeywords[runner] and not ourTarget then
+            hunt.runIns[runner] = (hunt.runIns[runner] or 0) + 1
+            refreshTarget()
+            return
+        end
+    end
+
     local players = line:match("^In the area is (%S.*)$") or line:match("^In the area are (%S.*)$")
         or line:match("^In the room is (%S.*)$") or line:match("^In the room are (%S.*)$")
     if players then
@@ -3253,6 +3308,7 @@ local function onOutput(line)
             local names, resting, healers = parseRoomPlayers(hunt.playerList)
             hunt.roomPlayers = names
             hunt.roomHealers = healers or {}
+            for _, name in ipairs(names or {}) do hunt.departedPlayers[normalized(name)] = nil end
             if resting or not hunt.sawOtherPlayer then hunt.restingRoomPlayers = resting or {} end
             if hunt.inScope then
                 parseMobList(hunt.mobList or "")
@@ -3840,7 +3896,7 @@ local function walkNext(occupied)
     if (party and party.leader) or seatedGroupmate() then return end
     local function walk(direction, prepareGlobe)
         if sitting == true or hunt.lyingDown then
-            if not occupied then issue("stand", 2, "stand") end
+            issue("stand", 2, "stand")
         elseif occupied or not prepareGlobe or not ensureRighteousGlobe() then
             move(direction, "walk")
         end
@@ -4771,10 +4827,9 @@ local function tick()
         hunt.pursuit = nil
         if restWithGroup(name, hp, hpMax, fatigue) then return end
         local party = currentParty()
-        local checkGroup = not hunt.grindTurning and not hunt.inScope
-            and party and (party.leader or next(party.followers))
-        if hunt.needsLook and (checkGroup or hunt.treatingWithGroup or seatedGroupmate()
-            or (hunt.yardBlockedExits and hunt.walk)) then
+        local checkGroup = not hunt.grindTurning and party and (party.leader or next(party.followers))
+        if hunt.needsLook and not hunt.roomReadFailed
+            and (hunt.inScope or checkGroup or hunt.treatingWithGroup or seatedGroupmate()) then
             if now >= hunt.lookAfter then lookRoom(now) end
         elseif not hunt.grindTurning and hunt.inScope and not hunt.needsLook then
             walkNext(true)
@@ -5018,6 +5073,9 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.inScope, hunt.readingRoom, hunt.roomClear = false, false, false
     hunt.otherPlayers, hunt.sawOtherPlayer = false, false
     hunt.roomPlayers, hunt.playerList, hunt.restingRoomPlayers, hunt.roomHealers = nil, nil, {}, {}
+    local sameRoom = previous and previous.room == hunt.room
+    hunt.runIns = sameRoom and previous.runIns or {}
+    hunt.runInSlots, hunt.departedPlayers = {}, {}
     hunt.recovering, hunt.clericVigorActive, hunt.treating = false, false, false
     hunt.treatingWithGroup, hunt.finishedGroupRest = false, false
     hunt.noTreatInjuryHP = nil
@@ -5113,6 +5171,7 @@ function hunt.recoveryState()
         oakContainer = hunt.oakContainer,
         keepOakContainers = hunt.keepOakContainers,
         oakPatrol = hunt.oakPatrol,
+        runIns = hunt.runIns,
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
         strippedCorpses = hunt.strippedCorpses,
