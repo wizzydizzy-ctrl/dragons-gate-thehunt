@@ -262,8 +262,33 @@ local shortDirections = {
     n = "north", s = "south", e = "east", w = "west", ne = "northeast", nw = "northwest",
     se = "southeast", sw = "southwest", u = "up", d = "down",
 }
+hunt.lairExits = {
+    [7953] = { northeast = 7954, northwest = 7955 },
+    [7954] = { north = 7959, northeast = 7960, east = 7961, southwest = 7953 },
+    [7955] = { southeast = 7953, west = 7956, northwest = 7957 },
+    [7956] = { east = 7955 },
+    [7957] = { southeast = 7955 },
+    [7958] = {},
+    [7959] = { north = 7962, south = 7954 },
+    [7960] = { north = 7963, southwest = 7954 },
+    [7961] = { west = 7954 },
+    [7962] = { east = 7963, south = 7959 },
+    [7963] = { south = 7960, west = 7962 },
+}
+function hunt.inOrkLair(id)
+    return hunt.lairExits[id] ~= nil
+end
+
+function hunt.lairInnerDoor(room)
+    if room == 7955 then return 7958 end
+    if room == 7958 then return 7955 end
+end
+
 local function huntAreaStatus()
-    if hunt.allMobs and hunt.oakPatrol then return "Hunting Oak Woods and the two clearings." end
+    if hunt.allMobs and hunt.oakPatrol then
+        return hunt.oakPatrol.kind == "lair" and "Hunting Ork Lair rooms 7953–7963."
+            or "Hunting Oak Woods and the two clearings."
+    end
     return hunt.allMobs and "Hunting mapped mobs in any area." or "Old Cemetery mode enabled."
 end
 
@@ -1316,7 +1341,7 @@ local function onRoomChange()
     if area and hunt.room and id and hunt.lastDirection then
         area.links[hunt.room] = area.links[hunt.room] or {}
         area.links[hunt.room][hunt.lastDirection] = id
-        if hunt.isOakRoom(hunt.roomTitle) then
+        if hunt.patrolContains(hunt.roomTitle, hunt.room) then
             area.returnFrom, area.returnTo, area.returnDirection = id, hunt.room, opposites[hunt.lastDirection]
         end
     end
@@ -1335,6 +1360,7 @@ local function onRoomChange()
         hunt.pursuit = nil
     end
     hunt.room = id
+    hunt.lairDoorOpen = nil
     hunt.dragonDartUntil = nil
     hunt.roomTitle = nil
     if hunt.lowHealthRetreat then hunt.lowHealthRetreat.noExitNotice = nil end
@@ -1355,13 +1381,26 @@ local function onRoomChange()
     refreshTarget()
 end
 
-function hunt.huntingRoomAllowed(title)
-    if hunt.allMobs then return not hunt.oakPatrol or hunt.isOakRoom(title) end
+function hunt.patrolContains(title, id)
+    local area = hunt.oakPatrol
+    if not area then return true end
+    if area.kind == "lair" then return hunt.inOrkLair(id) end
+    return hunt.isOakRoom(title)
+end
+
+function hunt.destinationAllowed(title, id)
+    local area = hunt.oakPatrol
+    if area and area.kind == "lair" then return hunt.inOrkLair(id) end
+    return hunt.huntingRoomAllowed(title, id)
+end
+
+function hunt.huntingRoomAllowed(title, id)
+    if hunt.allMobs then return hunt.patrolContains(title, id or hunt.room) end
     return normalized(title):gsub("%.$", "") == "old cemetery"
 end
 
-function hunt.newOakPatrol()
-    return { visits = {}, titles = {}, links = {}, blocked = {}, sequence = 0 }
+function hunt.newOakPatrol(kind)
+    return { kind = kind, visits = {}, titles = {}, links = {}, blocked = {}, sequence = 0 }
 end
 
 local function onRoomTitle(title)
@@ -1378,15 +1417,14 @@ local function onRoomTitle(title)
     if not hunt.grindTurning and hunt.isOakRoom(title) then hunt.keepOakContainers = true end
     if not hunt.grindTurning and hunt.allMobs then
         local area = hunt.oakPatrol
-        local inOakArea = hunt.isOakRoom(title)
-        if area == nil and inOakArea then
-            area = hunt.newOakPatrol()
+        if area == nil and (hunt.inOrkLair(hunt.room) or hunt.isOakRoom(title)) then
+            area = hunt.newOakPatrol(hunt.inOrkLair(hunt.room) and "lair" or "oak")
             hunt.oakPatrol = area
-            message("Staying in Oak Woods and the two clearings.")
+            message(huntAreaStatus())
         end
         if area and hunt.room then
             area.titles[hunt.room] = title
-            if inOakArea and area.lastRoom ~= hunt.room then
+            if hunt.patrolContains(title, hunt.room) and area.lastRoom ~= hunt.room then
                 area.sequence = area.sequence + 1
                 area.visits[hunt.room] = area.sequence
             end
@@ -1396,7 +1434,7 @@ local function onRoomTitle(title)
     if hunt.weaponPractice and not hunt.weaponRotationEnabled and not hunt.inMercenaryYard() then
         hunt.weaponPractice.inventory, hunt.weaponPractice.removedHeld = nil, nil
     end
-    hunt.inScope = hunt.lowHealthRetreat ~= nil or hunt.huntingRoomAllowed(title)
+    hunt.inScope = hunt.lowHealthRetreat ~= nil or hunt.huntingRoomAllowed(title, hunt.room)
     hunt.readingRoom, hunt.sawOtherPlayer = true, false
     hunt.playerList = nil
     hunt.roomClear, hunt.roomObscured, hunt.unparsedMobList, hunt.walkPastBlocked = false, false, false, false
@@ -1404,6 +1442,7 @@ local function onRoomTitle(title)
     hunt.mobList, hunt.corpse, hunt.exits = nil, nil, {}
     hunt.grindCorpse = nil
     hunt.groundText, hunt.checkLoot = nil, false
+    hunt.lairDoorOpen = nil
     hunt.groundCoins, hunt.groundGear = {}, {}
     for keyword, queued in pairs(hunt.loot) do
         if type(queued) == "string" then removeQueuedPickup(keyword) end
@@ -2111,6 +2150,9 @@ function hunt.oakNeighbors(room)
     local area = hunt.oakPatrol
     local exits = type(getRoomExits) == "function" and getRoomExits(room)
     local known = {}
+    if area.kind == "lair" and hunt.lairExits[room] then
+        for direction, id in pairs(hunt.lairExits[room]) do known[direction] = id end
+    end
     if type(exits) == "table" then
         for key, id in pairs(exits) do
             local direction = shortDirections[key] or key
@@ -2135,7 +2177,7 @@ function hunt.oakReturnDirection(room, choices)
     local index = 1
     while queue[index] and index <= 128 do
         local current = queue[index]
-        if hunt.isOakRoom(hunt.oakRoomName(current.room)) then return current.direction end
+        if hunt.patrolContains(hunt.oakRoomName(current.room), current.room) then return current.direction end
         local loops = hunt.loopExits[current.room] or {}
         for direction, destination in pairs(hunt.oakNeighbors(current.room)) do
             if not loops[direction] and not visited[destination] then
@@ -2153,7 +2195,7 @@ function hunt.oakDirection(preferred, avoid)
     local neighbors = hunt.oakNeighbors(room)
     local loops = hunt.loopExits[room] or {}
     local blocked = area.blocked[room] or {}
-    local inside = hunt.isOakRoom(hunt.roomTitle)
+    local inside = hunt.patrolContains(hunt.roomTitle, room)
     local back = opposites[hunt.lastDirection]
     local now = getEpoch()
     local best, bestAge, choices = nil, nil, {}
@@ -2164,7 +2206,7 @@ function hunt.oakDirection(preferred, avoid)
             and now >= (blocked[direction] or 0) then
             if not inside then
                 choices[#choices + 1] = { room = destination, direction = direction }
-            elseif hunt.isOakRoom(hunt.oakRoomName(destination)) then
+            elseif hunt.patrolContains(hunt.oakRoomName(destination), destination) then
                 if direction == preferred then return direction end
                 local age = area.visits[destination] or 0
                 if not best or age < bestAge or (age == bestAge and best == back and direction ~= back) then
@@ -2177,7 +2219,7 @@ function hunt.oakDirection(preferred, avoid)
     if best then
         area.noRouteRoom = nil
     elseif area.noRouteRoom ~= room then
-        message("No confirmed exit into Oak Woods or the clearings. Auto-walk is waiting.")
+        message("No confirmed exit within the selected hunting area. Auto-walk is waiting.")
         area.noRouteRoom = room
     end
     return best
@@ -2291,7 +2333,7 @@ function hunt.readScout(line)
         local entry = scan.exits[scan.index]
         entry.occupied = view and view.occupied
         if view and not missing and not view.occupied and not view.incomplete
-            and (not view.mobs or view.mobs:match("%.$")) and hunt.huntingRoomAllowed(view.title) then
+            and (not view.mobs or view.mobs:match("%.$")) and hunt.destinationAllowed(view.title, entry.destination) then
             if scan.pursuit then
                 entry.exitCount = #hunt.visibleDirections(exits)
                 if scan.pursuit.retried then
@@ -2406,14 +2448,16 @@ function hunt.scoutDirection(now)
     for _, direction in ipairs(hunt.exits) do
         local destination = visited[direction] or neighbors[direction]
         local title = area and destination and hunt.oakRoomName(destination)
+        local allowed = not area or (area.kind == "lair" and hunt.inOrkLair(destination))
+            or (area.kind ~= "lair" and (normalized(title) == "" or hunt.patrolContains(title, destination)))
         local blockedUntil = blocked[direction]
         if not loops[direction] and blockedUntil ~= true and now >= (blockedUntil or 0)
-            and (not destination or destination ~= room) and (normalized(title) == "" or hunt.isOakRoom(title)) then
+            and (not destination or destination ~= room) and allowed then
             local recent = 0
             for index, id in ipairs(patrol.recent) do
                 if id == destination then recent = index end
             end
-            choices[#choices + 1] = { direction = direction, age = (area and area.visits[destination]) or 0,
+            choices[#choices + 1] = { direction = direction, destination = destination, age = (area and area.visits[destination]) or 0,
                 recent = recent, back = direction == back or (destination ~= nil and destination == previousRoom) }
         end
     end
@@ -3837,6 +3881,9 @@ local function onOutput(line)
 
     local title = line:match("^%[([%a][^%]]*)%]$")
     if title then onRoomTitle(title); return end
+    if hunt.readingRoom and hunt.lairInnerDoor(hunt.room) and line:find("open stone door", 1, true) then
+        hunt.lairDoorOpen = true
+    end
     if not hunt.grindTurning and hunt.readingRoom and hunt.roomTitle == "Beast's Nest" and hunt.room
         and line:match("^Assorted dead sticks and branches cover the ground here%.") then
         local loops = hunt.loopExits[hunt.room] or {}
@@ -4519,7 +4566,8 @@ local function chaseNext()
             local now = getEpoch()
             local scan = hunt.scoutScan
             if not scan or scan.pursuit ~= pursuit then
-                hunt.startScout({ { direction = direction } }, now, nil, pursuit)
+                local destination = hunt.oakPatrol and hunt.oakNeighbors(hunt.room)[direction]
+                hunt.startScout({ { direction = direction, destination = destination } }, now, nil, pursuit)
                 return true
             end
             if not scan.complete then return true end
@@ -4553,7 +4601,7 @@ local function walkNext(occupied)
             move(direction, "walk")
         end
     end
-    if hunt.scoutEnabled and not hunt.nightScoutPaused and (not hunt.oakPatrol or hunt.isOakRoom(hunt.roomTitle)) then
+    if hunt.scoutEnabled and not hunt.nightScoutPaused and hunt.patrolContains(hunt.roomTitle, hunt.room) then
         if sitting == true or hunt.lyingDown then
             issue("stand", 2, "stand")
         elseif occupied or not ensureRighteousGlobe() then
@@ -4590,6 +4638,25 @@ local function walkNext(occupied)
     end
     local direction = #choices > 0 and choices[math.random(#choices)] or fallback
     if direction then walk(direction, true) end
+end
+
+function hunt.tryLairDoor()
+    local room, area = hunt.room, hunt.oakPatrol
+    if not area or area.kind ~= "lair" or not hunt.walk or hunt.pendingDirection or not hunt.lairDoorOpen
+        or not hunt.lairInnerDoor(room) then return false end
+    local party = currentParty()
+    if (party and party.leader) or seatedGroupmate() then return false end
+    local destination = hunt.lairInnerDoor(room)
+    if room ~= 7958 and area.visits[destination] and area.sequence - area.visits[destination] < 7 then return false end
+    area.doorRetryAt = area.doorRetryAt or {}
+    if getEpoch() < (area.doorRetryAt[room] or 0) then return false end
+    if sitting == true or hunt.lyingDown then
+        issue("stand", 2, "stand")
+    elseif not ensureRighteousGlobe() then
+        area.doorRetryAt[room] = getEpoch() + 12
+        move("go door", "walk")
+    end
+    return true
 end
 
 local function backOutOfCrowd()
@@ -5149,6 +5216,15 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
     if hunt.oakPatrol then
         local direction = hunt.oakDirection()
         if direction then move(direction, "escape"); return true end
+        if hunt.oakPatrol.kind == "lair" and hunt.inOrkLair(hunt.room) then
+            if hunt.lairInnerDoor(hunt.room) and hunt.lairDoorOpen and not hunt.escapeTried["go door"] then
+                move("go door", "escape")
+            else
+                if next(hunt.escapeTried) then hunt.escapeTried = {} end
+                hunt.needsLook, hunt.lookAfter = true, now + 2
+            end
+            return true
+        end
     end
 
     local best, fewest
@@ -5704,6 +5780,7 @@ local function tick()
     if not lowFatigue and hunt.stepWeaponPractice(data) then return end
     if not hunt.target then
         if not grindTurning and chaseNext() then return end
+        if not grindTurning and hunt.roomClear and hunt.tryLairDoor() then return end
         if not grindTurning then walkNext() end
         return
     end
@@ -5781,7 +5858,8 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.oakPatrol = previous and previous.oakPatrol
     if not grindTurning and anyArea and hunt.oakPatrol == nil then
         local room = gmcp and gmcp.Room and gmcp.Room.Info
-        if room and hunt.isOakRoom(room.name) then hunt.oakPatrol = hunt.newOakPatrol() end
+        if hunt.inOrkLair(hunt.room) then hunt.oakPatrol = hunt.newOakPatrol("lair")
+        elseif room and hunt.isOakRoom(room.name) then hunt.oakPatrol = hunt.newOakPatrol("oak") end
     end
     hunt.weaponPractice = previous and (previous.weaponPractice or previous.yardPractice) or nil
     hunt.practiceStyle = previous and previous.practiceStyle or nil
@@ -6184,7 +6262,8 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Coin pickup", hunt.grindCoinsEnabled }
         rows[#rows + 1] = { "Item pickup", hunt.grindItemsEnabled }
     else
-        rows[#rows + 1] = { "Area", hunt.oakPatrol and "Oak Woods and clearings" or "Any area" }
+        local patrol = hunt.oakPatrol
+        rows[#rows + 1] = { "Area", patrol and (patrol.kind == "lair" and "Ork Lair (7953–7963)" or "Oak Woods and clearings") or "Any area" }
         rows[#rows + 1] = { "Target mode", hunt.targetMode }
         rows[#rows + 1] = { "Walking", hunt.walk == true }
         if hunt.scoutEnabled and hunt.scoutBlockedAtNight() then
@@ -6244,7 +6323,7 @@ function hunt.command(action, commandName)
                 .. "Toggles: turn, walking, scout, rotate, monlimit, group, share, loot, loot coins, loot items, strip, healup. Add on or off to set a toggle.\n"
                 .. "Use thehunt monlimit NUMBER to set the maximum living monsters.\n"
                 .. "Use thehunt stance auto|normal|aggressive|frenzied|careful|defensive. Short names work too.\n"
-                .. "Use thehunt area oak|any|auto to control Oak Woods patrol.\n"
+                .. "Use thehunt area lair|oak|any|auto to choose a patrol area.\n"
                 .. "Other commands: targets undead|living|both, healer NAME|off, share NAME, wset.")
         end
     elseif grindCommand and action == "start" then
@@ -6292,13 +6371,15 @@ function hunt.command(action, commandName)
     elseif command == "area" and commandName == "thehunt" then
         if not hunt.running or not hunt.allMobs then message("Start TheHunt before selecting an area."); return end
         if value == "oak" then
-            hunt.oakPatrol = hunt.oakPatrol or hunt.newOakPatrol()
+            if not hunt.oakPatrol or hunt.oakPatrol.kind == "lair" then hunt.oakPatrol = hunt.newOakPatrol("oak") end
+        elseif value == "lair" or value == "ork lair" then
+            if not hunt.oakPatrol or hunt.oakPatrol.kind ~= "lair" then hunt.oakPatrol = hunt.newOakPatrol("lair") end
         elseif value == "any" then
             hunt.oakPatrol = false
         elseif value == "auto" then
-            hunt.oakPatrol = hunt.isOakRoom(hunt.roomTitle) and (hunt.oakPatrol or hunt.newOakPatrol()) or nil
+            hunt.oakPatrol = nil
         elseif value ~= "" then
-            message("Use thehunt area oak, any, or auto.")
+            message("Use thehunt area lair, oak, any, or auto.")
             return
         end
         if value ~= "" then refreshTarget(); hunt.needsLook = true end
