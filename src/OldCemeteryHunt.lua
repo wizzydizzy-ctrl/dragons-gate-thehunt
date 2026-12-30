@@ -1298,6 +1298,7 @@ local function onRoomTitle(title)
     end
     if hunt.roomTitle and hunt.roomTitle ~= title then resetRoomActions() end
     hunt.roomTitle = title
+    if not hunt.grindTurning and hunt.isOakRoom(title) then hunt.keepOakContainers = true end
     if hunt.yardPractice and not hunt.inMercenaryYard() then
         hunt.yardPractice.inventory, hunt.yardPractice.removedHeld = nil, nil
     end
@@ -1830,8 +1831,15 @@ local function containerInfo(description)
     if containerKeywords[keyword] or backpack then return name, keyword, state, backpack end
 end
 
+function hunt.isOakRoom(title)
+    local name = normalized(title):gsub("%.$", "")
+    return name == "oak woods" or name == "woodland clearing" or name == "large grassland clearing"
+end
+
 function hunt.nestsLootContainers()
-    return not hunt.grindTurning and normalized(hunt.roomTitle):gsub("%.$", "") == "oak woods"
+    if hunt.grindTurning then return false end
+    if hunt.isOakRoom(hunt.roomTitle) then hunt.keepOakContainers = true end
+    return hunt.keepOakContainers == true
 end
 
 function hunt.finishOakContainer(work)
@@ -4800,6 +4808,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.character, hunt.room = name, roomId()
     hunt.sharedRoom, hunt.shareAll = nil, false
     hunt.allMobs = anyArea
+    hunt.keepOakContainers = previous and previous.keepOakContainers or false
     hunt.yardPractice = previous and previous.yardPractice or nil
     if hunt.yardPractice then
         hunt.yardPractice.inventory, hunt.yardPractice.pending, hunt.yardPractice.removedHeld = nil, nil, nil
@@ -4911,6 +4920,7 @@ function hunt.recoveryState()
         weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering, yardPractice = hunt.yardPractice,
         pickupRequest = hunt.pickupRequest, containerWork = hunt.containerWork,
         oakContainer = hunt.oakContainer,
+        keepOakContainers = hunt.keepOakContainers,
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
         strippedCorpses = hunt.strippedCorpses,

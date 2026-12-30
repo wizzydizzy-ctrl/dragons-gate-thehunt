@@ -54,7 +54,7 @@ thehunt rollback
 - Claw attacks require at least 5 fatigue, leaving a point in reserve after a four-point double claw. Below 5, TheHunt uses the character's fatigue recovery method before clawing.
 - In clear rooms, TheHunt waits until fatigue reaches 20 before automatic movement. Characters with a lower maximum recover to that maximum.
 - In the Beast's Nest, TheHunt recognizes snarling beast deaths and skips corpses another player already stripped, even when they stay in the room.
-- In Oak Woods, item looting keeps containers stripped from corpses. With coin pickup enabled, it opens each container and takes its coins. It then tries to put the previous looted container inside the newest one. If the game refuses the fit, it keeps both. These steps leave the carried backpack alone.
+- In Oak Woods, Woodland Clearing, and Large Grassland Clearing, item looting keeps containers stripped from corpses. With coin pickup enabled, it opens each container and takes its coins. It then tries to put the previous looted container inside the newest one. If the game refuses the fit, it keeps both. This continues for the session if you step out of the area. These steps leave the carried backpack alone.
 
 Common switches include `thehunt turn`, `thehunt walking`, `thehunt monlimit`, `thehunt group`, `thehunt share`, `thehunt loot coins`, `thehunt loot items`, and `thehunt strip`. Run a switch by itself to toggle it or add `on` or `off`. Use `thehunt targets undead|living|both` to set which targets to engage.
 
