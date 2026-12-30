@@ -76,7 +76,7 @@ local savedFields = {
     wsetMode = "string", wsetWeaponType = "string", targetMode = "string",
     huntStance = "string", weaponRotationEnabled = "boolean", scoutEnabled = "boolean",
     turnEnabled = "boolean", monLimitEnabled = "boolean", monLimit = "number", groupEnabled = "boolean",
-    coinsEnabled = "boolean", itemsEnabled = "boolean", stripEnabled = "boolean", healUpEnabled = "boolean",
+    coinsEnabled = "boolean", itemsEnabled = "boolean", stripEnabled = "boolean", healUpEnabled = "boolean", breakBagsEnabled = "boolean",
     grindGroupEnabled = "boolean", grindAttackEnabled = "boolean",
     grindStripEnabled = "boolean", grindCoinsEnabled = "boolean", grindItemsEnabled = "boolean",
 }
