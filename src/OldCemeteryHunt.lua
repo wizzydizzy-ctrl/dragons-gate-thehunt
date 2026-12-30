@@ -1397,6 +1397,12 @@ local function roomMobEntries(list)
     return entries
 end
 
+local function oakTargetPriority(keyword)
+    if keyword == "ork" then return 1 end
+    if keyword == "eagle" then return 2 end
+    return 3
+end
+
 local function parseMobList(list)
     local now = getEpoch()
     local found = roomMobEntries(list)
@@ -1471,7 +1477,7 @@ local function parseMobList(list)
                 local pursuit = hunt.pursuit
                 local preferred = pursuit and pursuit.destination and pursuit.destination == hunt.room
                     and pursuit.description == name and hunt.targetDescription ~= name
-                local priority = oakPriority and ((keyword == "ork" and 1) or (keyword == "eagle" and 2) or 3) or 1
+                local priority = oakPriority and oakTargetPriority(keyword) or 1
                 local retryAt = hunt.rejectedTargets[numbered]
                 local identity = ordinal .. " " .. name
                 -- Running arrivals appear after the mobs of the same name already in the room.
@@ -1609,9 +1615,20 @@ local function handleFlee(line)
         return true
     end
     local subject, direction = text:match("^the (.+) turns and runs (%a+)!$")
-    local leaving = subject or text:match("^the (.+) turns and runs out via .+!$")
+    local wandered, wanderDirection = text:match("^the (.+) wanders (%a+)%.$")
+    if not opposites[shortDirections[wanderDirection] or wanderDirection] then wandered = nil end
+    local leaving = subject or wandered or text:match("^the (.+) turns and runs out via .+!$")
     if leaving and hunt.forgetRunIn(leaving) then
         refreshTarget()
+        return false
+    end
+    if wandered then
+        if hunt.target and matchesTarget(wandered) then
+            hunt.rejectedTargets, hunt.pursuit = {}, nil
+            releaseRankDelay()
+            refreshTarget()
+            return true
+        end
         return false
     end
     if not subject or (hunt.target and not matchesTarget(subject)) then return false end
@@ -2026,10 +2043,11 @@ function hunt.rejectOakWalk(now)
     return true
 end
 
-function hunt.scoutRoomCount(list, limit)
+function hunt.scoutRoomCount(list, limit, oakRoom)
     local entries = roomMobEntries(list or "")
     if not entries then return end
     local living, targets = 0, 0
+    local bestPriority = math.huge
     local pets = {}
     for _, entry in ipairs(entries) do
         if entry.pet then
@@ -2047,10 +2065,13 @@ function hunt.scoutRoomCount(list, limit)
             for word in pairs(pets) do
                 if word:sub(1, #entry.keyword) == entry.keyword then overlapsPet = true; break end
             end
-            if not overlapsPet then targets = targets + 1 end
+            if not overlapsPet then
+                targets = targets + 1
+                if oakRoom then bestPriority = math.min(bestPriority, oakTargetPriority(entry.keyword)) end
+            end
         end
     end
-    if targets > 0 or living == 0 then return targets end
+    if targets > 0 or living == 0 then return targets, bestPriority end
 end
 
 function hunt.readScout(line)
@@ -2076,7 +2097,7 @@ function hunt.readScout(line)
         if view and not missing and not view.occupied and not view.incomplete
             and (not view.mobs or view.mobs:match("%.$")) and hunt.huntingRoomAllowed(view.title) then
             local entry = scan.exits[scan.index]
-            entry.targets = hunt.scoutRoomCount(view.mobs, scan.limit)
+            entry.targets, entry.priority = hunt.scoutRoomCount(view.mobs, scan.limit, hunt.isOakRoom(view.title))
         end
         scan.view, scan.index = nil, scan.index + 1
         scan.complete = scan.index > #scan.exits
@@ -2114,10 +2135,13 @@ function hunt.scoutDirection(now)
         local best
         local back = opposites[hunt.lastDirection]
         for _, option in ipairs(scan.exits) do
-            if option.targets and (not best or option.targets > best.targets
-                or (option.targets == best.targets and (option.age < best.age
-                    or (option.age == best.age and best.direction == back and option.direction ~= back)))) then
-                best = option
+            if option.targets then
+                if not best or option.targets > best.targets or (option.targets == best.targets
+                    and (option.priority < best.priority or (option.priority == best.priority
+                        and (option.age < best.age or (option.age == best.age
+                            and best.direction == back and option.direction ~= back))))) then
+                    best = option
+                end
             end
         end
         if best and not scan.discard and now <= scan.deadline then return best.direction end
