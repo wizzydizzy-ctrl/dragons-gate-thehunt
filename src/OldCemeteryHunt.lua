@@ -2506,8 +2506,39 @@ end
 
 function hunt.lairPacking()
     if not hunt.inOrkLair(hunt.room) or not hunt.itemsEnabled or hunt.grindTurning or hunt.breakBagsEnabled then return end
-    hunt.lairLoot = hunt.lairLoot or { pending = {}, probe = true }
+    hunt.lairLoot = hunt.lairLoot or { pending = {} }
     return hunt.lairLoot
+end
+
+function hunt.reconcileLairInventory(work)
+    local packing = hunt.lairLoot
+    if work.daggerInterleaved or not work.sawEquipped or not work.readingCarried then return end
+    hunt.lootInventoryCount, hunt.gearInventoryFull = work.count, work.count >= 24
+    packing.closedBags = work.closedBags
+    local seen = {}
+    local previous = packing.pending
+    packing.pending = {}
+    for _, row in ipairs(work.looseItems) do
+        if #packing.pending == 24 then break end
+        local prior
+        for i, pending in ipairs(previous) do
+            if pending.name == row.name then prior = table.remove(previous, i); break end
+        end
+        packing.pending[#packing.pending + 1] = prior or row
+    end
+    for _, name in ipairs(work.openBags) do seen[name] = (seen[name] or 0) + 1 end
+    if not packing.active or seen[packing.active] ~= 1 then
+        packing.active, packing.full = nil, nil
+        for _, name in ipairs(work.openBags) do
+            if seen[name] == 1 then packing.active = name; break end
+        end
+    end
+    if packing.spare == packing.active or seen[packing.spare] ~= 1 then
+        packing.spare = nil
+        for _, name in ipairs(work.openBags) do
+            if name ~= packing.active and seen[name] == 1 then packing.spare = name; break end
+        end
+    end
 end
 
 function hunt.finishOakContainer(work)
@@ -2827,36 +2858,52 @@ local function observeContainerWork(line, prompt)
         if lowered == "items equipped:" or lowered == "items carried:" then
             work.reading = true
             work.readingCarried = lowered == "items carried:"
+            if not work.readingCarried then work.sawEquipped = true end
         elseif work.reading then
             local item = lowered:match("^(.-)%s+%[[%d%.]+%s+lbs?%]")
             if item then
                 local itemName = groundLootName(item)
+                local name, keyword, state, backpack = containerInfo(item)
+                local quantity = tonumber(item:match("^(%d+)%s+")) or 1
+                if work.lairProbe then work.count = work.count + quantity end
+                if work.lairProbe and work.readingCarried then
+                    if keyword and not backpack and state == "open" and quantity == 1 then
+                        work.openBags[#work.openBags + 1] = name
+                    elseif keyword and not backpack and state == "closed" and quantity == 1 then
+                        work.closedBags[#work.closedBags + 1] = { name = name, keyword = keyword }
+                    elseif not keyword and not itemName:match("%f[%a]coins?$") then
+                        local word = itemName:match("([a-z][a-z0-9'-]*)$")
+                        if word and not excludedLootWords[word] then
+                            for _ = 1, math.min(24, quantity) do
+                                work.looseItems[#work.looseItems + 1] = { name = itemName, word = word }
+                            end
+                        end
+                    end
+                end
                 local stowing = work.stowDagger or work.packItem and work.packItem.name
                 local stowWord = work.stowDagger and "dagger" or work.packItem and work.packItem.word
                 if stowWord and maySelectLoot(itemName, stowWord) then
                     work.daggers = work.daggers + 1
                     if work.readingCarried and itemName == stowing then
                         work.daggerMatches = work.daggerMatches + 1
-                        work.daggerSelector = work.daggers == 1 and stowWord or work.daggers .. " " .. stowWord
+                        if not work.daggerSelector then
+                            work.daggerSelector = work.daggers == 1 and stowWord or work.daggers .. " " .. stowWord
+                        end
                     end
+                    work.daggers = work.daggers + quantity - 1
                 end
-                local name, keyword, state, backpack = containerInfo(item)
                 if work.nest and keyword then
-                    work.ordinals[keyword] = (work.ordinals[keyword] or 0) + 1
-                    local position = work.ordinals[keyword]
+                    local position = (work.ordinals[keyword] or 0) + 1
+                    work.ordinals[keyword] = position + quantity - 1
                     local selector = position == 1 and keyword or position .. " " .. keyword
-                    if work.lairProbe and work.readingCarried and not backpack and state == "open" then
-                        work.probeMatches = work.probeMatches + 1
-                        work.probeName = name
-                    end
                     if not backpack and name == expected and state == work.pickedState
-                        and (not (stowing or work.lairRotate) or work.readingCarried) then
-                        work.matches, work.selector, work.open = work.matches + 1, selector, state == "open"
+                        and (not (stowing or work.lairRotate or work.lairAdopt) or work.readingCarried) then
+                        work.matches, work.selector, work.open = work.matches + quantity, selector, state == "open"
                     end
                     local previous = work.previous
                     if not backpack and previous and name == previous.name and state == "open"
                         and (not work.lairRotate or work.readingCarried) then
-                        work.previousMatches = work.previousMatches + 1
+                        work.previousMatches = work.previousMatches + quantity
                         work.previousSelector = selector
                     end
                 elseif not work.nest and keyword == work.keyword then
@@ -2868,7 +2915,7 @@ local function observeContainerWork(line, prompt)
                 end
             elseif lowered:match("^your inventory totals ") or prompt then
                 if work.lairProbe then
-                    if work.probeMatches == 1 and not work.daggerInterleaved then hunt.lairLoot.active = work.probeName end
+                    hunt.reconcileLairInventory(work)
                     nextStage = "done"
                 elseif work.lairRotate then
                     if work.matches == 1 and work.previousMatches == 1 and work.previousSelector ~= work.selector
@@ -2879,13 +2926,13 @@ local function observeContainerWork(line, prompt)
                         nextStage = "done"
                     end
                 elseif work.packItem then
-                    if work.matches == 1 and work.daggerMatches == 1 and work.daggerSelector and not work.daggerInterleaved then
+                    if work.matches == 1 and work.daggerSelector and not work.daggerInterleaved then
                         nextStage = "pack item"
                     else
                         if work.matches ~= 1 and not work.daggerInterleaved then
                             hunt.lairLoot.active, hunt.lairLoot.spare, hunt.lairLoot.full = hunt.lairLoot.spare, nil, nil
                         end
-                        work.keepPackItem = work.matches ~= 1 and work.daggerMatches == 1 and not work.daggerInterleaved
+                        work.keepPackItem = work.matches ~= 1 and work.daggerSelector and not work.daggerInterleaved
                         nextStage = "done"
                     end
                 elseif work.stowDagger then
@@ -2895,7 +2942,7 @@ local function observeContainerWork(line, prompt)
                         message("Could not uniquely identify the carried rogue dagger and sack. Leaving them in inventory.")
                         nextStage = "done"
                     end
-                elseif work.matches == 1 then
+                elseif work.matches == 1 and not work.daggerInterleaved then
                     if work.nest then
                         if work.previousMatches ~= 1 or work.previousSelector == work.selector then
                             work.previousSelector = nil
@@ -4419,7 +4466,7 @@ local function lootOrkContainer(now, beforeLook)
 
     local stage = work.stage
     local command
-    if hunt.breakBagsEnabled and (work.packItem or work.lairRotate or work.lairProbe) then
+    if hunt.breakBagsEnabled and (work.packItem or work.lairRotate or work.lairProbe or work.lairAdopt) then
         hunt.containerWork = nil
         return false
     end
@@ -4434,10 +4481,13 @@ local function lootOrkContainer(now, beforeLook)
             work.ordinals, work.matches, work.previousMatches = {}, 0, 0
             work.previousSelector, work.reading = nil, nil
         end
-        if work.stowDagger or work.packItem or work.lairRotate or work.lairProbe then
+        if work.stowDagger or work.packItem or work.lairRotate or work.lairProbe or work.lairAdopt then
             work.daggers, work.daggerMatches, work.daggerInterleaved = 0, 0, nil
             work.readingCarried, work.daggerSelector = nil, nil
-            work.probeMatches, work.probeName = 0, nil
+            if work.lairProbe then
+                work.openBags, work.closedBags, work.looseItems = {}, {}, {}
+                work.count, work.sawEquipped = 0, nil
+            end
         end
         command = "inventory"
     elseif stage == "coins" then command = "get coin from " .. work.selector
@@ -4460,6 +4510,9 @@ local function lootOrkContainer(now, beforeLook)
         work.drop = work.drop or data.weapon_readied ~= false
         command = (work.drop and "drop " or "throw ") .. work.selector
         hunt.discardedContainers[work.name] = true
+    elseif work.lairAdopt and work.daggerInterleaved then
+        hunt.containerWork = nil
+        return false
     else command = stage .. " " .. work.selector end
     work.waiting = now + settings.lootReplyTimeout
     sendLootCommand(command, "container loot", work.keyword)
@@ -4469,11 +4522,16 @@ end
 function hunt.packLairLoot(now)
     local packing = hunt.lairPacking()
     if not packing or hunt.containerWork then return false end
-    if #packing.pending == 0 and not (packing.full and packing.spare) then return false end
-    if not packing.active then
-        if not packing.probe then return false end
-        packing.probe = false
+    if not packing.scanned then
+        packing.scanned = true
         hunt.containerWork = { nest = true, lairProbe = true, stage = "inventory" }
+    elseif (not packing.active or (packing.full and not packing.spare)) and #packing.pending > 0
+        and packing.closedBags and #packing.closedBags > 0 then
+        local bag = table.remove(packing.closedBags, 1)
+        hunt.containerWork = { name = bag.name, keyword = bag.keyword, nest = true, lair = true,
+            lairAdopt = true, pickedState = "closed", stage = "inventory", coinTakes = 0 }
+    elseif not packing.active or (#packing.pending == 0 and not (packing.full and packing.spare)) then
+        return false
     elseif packing.full then
         if not packing.spare then return false end
         hunt.containerWork = { name = packing.spare, previous = { name = packing.active }, nest = true,
@@ -6014,6 +6072,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
 
     if hunt.character ~= name then hunt.fatigueFallback, hunt.weaponKeyword, hunt.oakContainer = nil, nil, nil end
     hunt.lairLoot = previous and previous.lairLoot or (hunt.character == name and hunt.lairLoot) or nil
+    if hunt.lairLoot then hunt.lairLoot.scanned = nil end
     if hunt.character ~= name then hunt.dragonVigorUntil, hunt.dragonDartUntil = nil, nil end
     hunt.character, hunt.room = name, roomId()
     hunt.sharedRoom, hunt.shareAll = nil, false
@@ -6705,11 +6764,13 @@ local ok, err = pcall(function()
         end
         if not hunt.sendingLoot and (verb == "get" or verb == "take" or verb == "drop" or verb == "put"
             or verb == "give" or verb == "throw" or verb == "shop" or verb == "ready"
-            or verb == "remove" or verb == "unready" or verb == "wear") then
+            or verb == "remove" or verb == "unready" or verb == "wear"
+            or verb == "open" or verb == "close" or verb == "break") then
             if hunt.lootSwap and hunt.lootSwap.stage == "scan" then hunt.lootSwap = nil end
             hunt.lootInventoryCount, hunt.gearInventoryFull = nil, false
+            if hunt.lairLoot then hunt.lairLoot.scanned = nil end
             local work = hunt.containerWork
-            if work and (work.stowDagger or work.packItem or work.lairRotate or work.lairProbe) then
+            if work and (work.stowDagger or work.packItem or work.lairRotate or work.lairProbe or work.lairAdopt) then
                 work.daggerInterleaved = true
             end
         end
