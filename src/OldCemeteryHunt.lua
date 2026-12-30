@@ -1219,6 +1219,7 @@ local function resetRoomActions()
     hunt.deadTurnCommands = {}
     hunt.immobilizedTarget, hunt.pendingTurn = nil, nil
     hunt.pickupTried, hunt.stripTried, hunt.lootMisses = {}, {}, {}
+    hunt.fixedGroundLoot = hunt.fixedGroundLoot or {}
     hunt.lootReadyAt = hunt.lootReadyAt or 0
     hunt.corpse, hunt.mobList, hunt.lastAction, hunt.lastKey = nil, nil, nil, nil
     hunt.combatRequest, hunt.retryTargetAt = nil, nil
@@ -1843,7 +1844,20 @@ local function maySelectLoot(item, word)
     return false
 end
 
+function hunt.isFixedGroundLoot(name)
+    local fixed = hunt.fixedGroundLoot[hunt.room]
+    return fixed and fixed[name] == true
+end
+
+function hunt.rememberFixedGroundLoot(name)
+    if not hunt.room then return end
+    local fixed = hunt.fixedGroundLoot[hunt.room] or {}
+    hunt.fixedGroundLoot[hunt.room] = fixed
+    fixed[name] = true
+end
+
 local function chooseLootWord(name, keyword)
+    if hunt.isFixedGroundLoot(name) then return end
     local misses = hunt.lootMisses[name] or {}
     local row = itemSelectors[name]
     local knownMisses = row and row.groundMisses
@@ -2009,7 +2023,6 @@ end
 function hunt.finishOakContainer(work)
     if work.opened then hunt.oakContainer = { name = work.name } end
     hunt.containerWork = nil
-    if #hunt.orkContainers > 0 then hunt.needsLook = true end
 end
 
 function hunt.recordOakGroundContainer(name, keyword)
@@ -2100,6 +2113,7 @@ local function observeGroundPickup(line, prompt)
         end
     elseif pending.name and refused and not inventoryFull and not notFound then
         hunt.lootMisses[pending.name] = { exhausted = true }
+        if lower == "hmmm, it appears to be stuck in place!" then hunt.rememberFixedGroundLoot(pending.name) end
     elseif notFound and pending.name then
         if not pending.interleaved and sharedLootWords and sharedLootWords.reject then
             sharedLootWords.reject("pickup", pending.name, word)
@@ -2157,6 +2171,13 @@ function hunt.observeLootCapacity(line)
     local lost = (dropped ~= "your bandages and have to start again" and dropped)
         or lower:match("^you place (.+) within your .-backpack%.$")
         or lower:match("^you throw (.-) which ")
+    local work = hunt.containerWork
+    if work and work.nest and work.stage == "nest" and work.waiting and work.previous then
+        local stored, outer = lower:match("^you place (.+) within (.+)%.$")
+        if stored and containerInfo(stored) == work.previous.name and containerInfo(outer) == work.name then
+            lost = stored
+        end
+    end
     if gained and groundLootKeyword(groundLootName(gained)) ~= "coin" then
         count = count + 1
     elseif lost then
@@ -2242,6 +2263,24 @@ local function observeLootSwap(line, now)
     end
 end
 
+local function removeGroundItem(description)
+    local name = groundLootName(description)
+    for index, item in ipairs(hunt.groundGear) do
+        if item == name then table.remove(hunt.groundGear, index); return end
+    end
+end
+
+function hunt.removeGroundContainer(description)
+    local name, keyword, state = containerInfo(description)
+    if not name then return end
+    for index, item in ipairs(hunt.groundContainers) do
+        if item.name == name and item.keyword == keyword and item.state == state then
+            table.remove(hunt.groundContainers, index)
+            break
+        end
+    end
+end
+
 local function observeContainerWork(line, prompt)
     local work = hunt.containerWork
     if not work or not work.waiting then return end
@@ -2254,8 +2293,13 @@ local function observeContainerWork(line, prompt)
         if item then
             local name, _, state = containerInfo(item)
             if name == expected and state ~= "broken" then
+                hunt.removeGroundContainer(item)
                 work.pickedState = state
                 nextStage = "inventory"
+            else
+                -- Another pickup may have changed which object this selector selects.
+                hunt.needsLook = true
+                nextStage = "done"
             end
         end
     elseif stage == "inventory" then
@@ -2344,6 +2388,10 @@ local function observeContainerWork(line, prompt)
         end
     end
 
+    if not nextStage and stage == "get" and lowered == "hmmm, it appears to be stuck in place!" then
+        hunt.rememberFixedGroundLoot(expected)
+        nextStage = "done"
+    end
     if not nextStage and (lowered == "** command queue cleared."
         or lowered == "* type-ahead queue full.  command not processed."
         or lowered == "i don't see what you are referring to."
@@ -2352,26 +2400,21 @@ local function observeContainerWork(line, prompt)
         or lowered == "no room in your inventory for that object!"
         or lowered == "hmmmph!  that's too heavy to lift right now!"
         or lowered == "it's locked!") then
+        if stage == "get" and #hunt.orkContainers > 0 then hunt.needsLook = true end
         nextStage = "done"
     end
     if not nextStage then return end
     work.waiting = nil
     if nextStage == "done" then
         if work.nest then hunt.finishOakContainer(work) else hunt.containerWork = nil end
-        if #hunt.orkContainers > 0 or (stage == "discard" and not lowered:match("shatters? on impact!$")) then
+        if not work.nest and (#hunt.orkContainers > 0
+            or (stage == "discard" and not lowered:match("shatters? on impact!$"))) then
             hunt.needsLook = true
         end
     else
         work.stage = nextStage
     end
     hunt.lootReadyAt = getEpoch() + settings.lootReplyDelay
-end
-
-local function removeGroundItem(description)
-    local name = groundLootName(description)
-    for index, item in ipairs(hunt.groundGear) do
-        if item == name then table.remove(hunt.groundGear, index); return end
-    end
 end
 
 local function scanLoot(line)
@@ -2389,6 +2432,7 @@ local function scanLoot(line)
     local taken = not hunt.grindTurning and line:match("^.+ just picked up (.+)%.$")
     if taken then
         removeGroundItem(taken)
+        hunt.removeGroundContainer(taken)
         local name = containerInfo(taken)
         for index, drop in ipairs(hunt.orkContainers) do
             if drop.name == name then table.remove(hunt.orkContainers, index); break end
@@ -2461,7 +2505,9 @@ local function scanLoot(line)
                     if hunt.nestsLootContainers() and not backpack then
                         trackedContainer = true
                         if hunt.itemsEnabled and hunt.readingRoom and state ~= "broken" and state ~= "locked"
-                            and not isFoodOrDrink(label) then hunt.recordOakGroundContainer(name, container) end
+                            and not hunt.isFixedGroundLoot(name) and not isFoodOrDrink(label) then
+                            hunt.recordOakGroundContainer(name, container)
+                        end
                     end
                     if backpack or state == "broken" or hunt.discardedContainers[name] then
                         hunt.ignoredContainerKeywords[container] = true
@@ -2470,7 +2516,9 @@ local function scanLoot(line)
                 end
                 if hunt.readingRoom and container then
                     hunt.groundContainers[#hunt.groundContainers + 1] = {
-                        name = name, keyword = container, ignored = backpack or state == "broken" or isFoodOrDrink(label),
+                        name = name, keyword = container, state = state,
+                        ignored = backpack or state == "broken" or state == "locked"
+                            or hunt.isFixedGroundLoot(name) or isFoodOrDrink(label),
                     }
                 end
                 if keyword and not backpack and not trackedContainer and not hunt.ignoredContainerKeywords[keyword] then
@@ -5085,6 +5133,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.recoveryQueueReply, hunt.recoveryResetUsed = nil, false
     hunt.gearInventoryFull = previous and previous.gearInventoryFull or false
     hunt.lootInventoryCount = nil
+    hunt.fixedGroundLoot = previous and previous.fixedGroundLoot or {}
     hunt.swapTarget, hunt.swapTried = nil, nil
     hunt.lyingDown = false
     hunt.knockedDown = previous and previous.knockedDown or false
@@ -5172,7 +5221,7 @@ function hunt.recoveryState()
         keepOakContainers = hunt.keepOakContainers,
         oakPatrol = hunt.oakPatrol,
         runIns = hunt.runIns,
-        gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap,
+        gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap, fixedGroundLoot = hunt.fixedGroundLoot,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
         strippedCorpses = hunt.strippedCorpses,
         snarlingCorpses = hunt.snarlingCorpses,
