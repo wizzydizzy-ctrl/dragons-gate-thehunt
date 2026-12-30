@@ -69,6 +69,17 @@ if data.DragonGateLootValues then
     end
 end
 
+if data.DragonGateLootValues and not config.localData then
+    local function sharedLootTable(field, fallback)
+        return setmetatable({}, { __index = function(_, item)
+            local catalog = DGItemTools and DGItemTools.lootCatalog
+            return catalog and catalog[field][item] or fallback[item]
+        end })
+    end
+    data.DragonGateItemSelectors = sharedLootTable("selectors", data.DragonGateItemSelectors)
+    data.DragonGateLootValues = sharedLootTable("values", data.DragonGateLootValues)
+end
+
 local settings = readJSON("settings.json")
 local profiles = data.DragonGateCombatProfiles
 local engine

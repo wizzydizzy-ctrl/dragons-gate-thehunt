@@ -90,6 +90,8 @@ Known failed words are skipped in later sessions. Capacity, weight, and merchant
 
 `check` reports the installed and available versions. Run `update` while the script is running or stopped. The script continues while Mudlet verifies the download, pauses while Mudlet installs it, and resumes if it was still running when the swap began. If installation fails, Mudlet attempts to restore the previous verified release and resume it. Stop the script before running `rollback` to switch to the previous saved release. Updates are manual.
 
+When Item Tools is installed in the same Mudlet profile, TheHunt reads its loot keywords and values. Run `getall update` to refresh the shared catalog. TheHunt also includes a fallback catalog for profiles without Item Tools.
+
 ## Mercenary Yard weapon practice
 
 With walking on, TheHunt patrols the ten Yard rooms in a loop and tries another visible direction if an exit is blocked. It waits for attack and rank-movement replies and respects the game's combat delay.
