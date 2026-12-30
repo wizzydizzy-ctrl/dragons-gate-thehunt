@@ -250,6 +250,7 @@ local shortDirections = {
     se = "southeast", sw = "southwest", u = "up", d = "down",
 }
 local function huntAreaStatus()
+    if hunt.allMobs and hunt.oakPatrol then return "Hunting Oak Woods and the two clearings." end
     return hunt.allMobs and "Hunting mapped mobs in any area." or "Old Cemetery mode enabled."
 end
 
@@ -986,10 +987,7 @@ local function issue(command, delay, kind, key)
             hunt.rangeReply = { deadline = now + settings.rankCommandTimeout, identity = key }
         elseif kind == "attack" and (command:match("^claw ") or command:match("^bite ")
             or command:match("^kill ") or command:match("^punch ")) then
-            local party = currentParty()
-            if party and (party.leader or next(party.followers)) then
-                hunt.groupAttack = { deadline = now + settings.combatReplyTimeout, identity = key }
-            end
+            hunt.attackReply = { deadline = now + settings.combatReplyTimeout, identity = key }
         end
     end
     if hunt.grindTurning and (kind == "attack" or kind == "turn" or kind == "strip" or kind == "vigor") then
@@ -1223,8 +1221,8 @@ local function resetRoomActions()
     hunt.lootReadyAt = hunt.lootReadyAt or 0
     hunt.corpse, hunt.mobList, hunt.lastAction, hunt.lastKey = nil, nil, nil, nil
     hunt.combatRequest, hunt.retryTargetAt = nil, nil
-    hunt.rangeCommand, hunt.rankRecovery, hunt.rangeReply, hunt.groupAttack = nil, nil, nil, nil
-    hunt.groupAttackMisses = 0
+    hunt.rangeCommand, hunt.rankRecovery, hunt.rangeReply, hunt.attackReply = nil, nil, nil, nil
+    hunt.attackReplyMisses = 0
     hunt.exits, hunt.lootOrder, hunt.strippedItems = {}, {}, {}
     hunt.autoDroppedLoot, hunt.lootSwap, hunt.swapTarget, hunt.swapTried = {}, nil, nil, nil
     hunt.orkContainers, hunt.groundContainers, hunt.containerWork, hunt.discardedContainers = {}, {}, nil, {}
@@ -1252,6 +1250,14 @@ local function onRoomChange()
     hunt.sharedRoom = nil
     local movement = hunt.pendingDirection
     hunt.lastDirection = movement and movement.room == hunt.room and movement.direction or nil
+    local area = hunt.oakPatrol
+    if area and hunt.room and id and hunt.lastDirection then
+        area.links[hunt.room] = area.links[hunt.room] or {}
+        area.links[hunt.room][hunt.lastDirection] = id
+        if hunt.isOakRoom(hunt.roomTitle) then
+            area.returnFrom, area.returnTo, area.returnDirection = id, hunt.room, opposites[hunt.lastDirection]
+        end
+    end
     if hunt.lastDirection and (hunt.lastAction == "walk" or hunt.lastAction == "chase" or hunt.lastAction == "escape") then
         releaseActionDelay()
     end
@@ -1285,7 +1291,12 @@ local function onRoomChange()
 end
 
 function hunt.huntingRoomAllowed(title)
-    return hunt.allMobs or normalized(title):gsub("%.$", "") == "old cemetery"
+    if hunt.allMobs then return not hunt.oakPatrol or hunt.isOakRoom(title) end
+    return normalized(title):gsub("%.$", "") == "old cemetery"
+end
+
+function hunt.newOakPatrol()
+    return { visits = {}, titles = {}, links = {}, blocked = {}, sequence = 0 }
 end
 
 local function onRoomTitle(title)
@@ -1299,6 +1310,23 @@ local function onRoomTitle(title)
     if hunt.roomTitle and hunt.roomTitle ~= title then resetRoomActions() end
     hunt.roomTitle = title
     if not hunt.grindTurning and hunt.isOakRoom(title) then hunt.keepOakContainers = true end
+    if not hunt.grindTurning and hunt.allMobs then
+        local area = hunt.oakPatrol
+        local inOakArea = hunt.isOakRoom(title)
+        if area == nil and inOakArea then
+            area = hunt.newOakPatrol()
+            hunt.oakPatrol = area
+            message("Staying in Oak Woods and the two clearings.")
+        end
+        if area and hunt.room then
+            area.titles[hunt.room] = title
+            if inOakArea and area.lastRoom ~= hunt.room then
+                area.sequence = area.sequence + 1
+                area.visits[hunt.room] = area.sequence
+            end
+            area.lastRoom = hunt.room
+        end
+    end
     if hunt.yardPractice and not hunt.inMercenaryYard() then
         hunt.yardPractice.inventory, hunt.yardPractice.removedHeld = nil, nil
     end
@@ -1374,6 +1402,8 @@ local function parseMobList(list)
     if unknownPet or hunt.unparsedMobList then return end
     local keywordCounts, corpseCounts = {}, {}
     local skeletonCorpses = {}
+    local oakPriority = not hunt.grindTurning and hunt.isOakRoom(hunt.roomTitle)
+    local bestPriority
     for _, entry in ipairs(entries) do
         local keyword = entry.keyword
         local overlapsPet = false
@@ -1403,7 +1433,7 @@ local function parseMobList(list)
                         hunt.corpse, hunt.grindCorpse = numbered, { name = name, slot = slot }
                     end
                 elseif not hunt.grindTurning and hunt.stripEnabled and not hunt.corpse and not hunt.stripTried[numbered]
-                    and slot > (hunt.strippedCorpses[name] or 0) then
+                    and not (oakPriority and keyword == "eagle") and slot > (hunt.strippedCorpses[name] or 0) then
                     hunt.corpse = numbered
                 end
             else
@@ -1412,6 +1442,7 @@ local function parseMobList(list)
                 local pursuit = hunt.pursuit
                 local preferred = pursuit and pursuit.destination and pursuit.destination == hunt.room
                     and pursuit.description == name and hunt.targetDescription ~= name
+                local priority = oakPriority and ((keyword == "ork" and 1) or (keyword == "eagle" and 2) or 3) or 1
                 local retryAt = hunt.rejectedTargets[numbered]
                 local identity = ordinal .. " " .. name
                 if hunt.aggressionBlocked[identity] or hunt.deadTurnCommands[identity] == numbered
@@ -1419,7 +1450,8 @@ local function parseMobList(list)
                     hunt.walkPastBlocked = true
                 elseif retryAt and retryAt > now then
                     hunt.retryTargetAt = math.min(retryAt, hunt.retryTargetAt or retryAt)
-                elseif not hunt.target or preferred then
+                elseif not hunt.target or not bestPriority or priority < bestPriority or (preferred and priority == bestPriority) then
+                    bestPriority = priority
                     hunt.rejectedTargets[numbered] = nil
                     setTarget(numbered, keyword, cemeteryUndead[name] ~= nil or (hunt.grindTurning and isUndead), name, ordinal)
                 end
@@ -1512,7 +1544,7 @@ local function confirmAttack(line)
     end
     if identity ~= request.identity then return end
 
-    hunt.groupAttack, hunt.groupAttackMisses = nil, 0
+    hunt.attackReply, hunt.attackReplyMisses = nil, 0
     request.awaiting = false
     if hunt.grindAction and hunt.grindAction.kind == "attack" then hunt.grindAction.began = true end
     if hunt.rejectedTargets[request.target] then
@@ -1835,6 +1867,104 @@ function hunt.isOakRoom(title)
     local name = normalized(title):gsub("%.$", "")
     return name == "oak woods" or name == "woodland clearing" or name == "woodland cleaning"
         or name == "large grassland clearing"
+end
+
+function hunt.oakRoomName(id)
+    local area = hunt.oakPatrol
+    local observed = area.titles[id]
+    if observed then return observed end
+    local label = type(getRoomUserData) == "function" and getRoomUserData(id, "dghud.room_name")
+    if label and label ~= "" then return label end
+    return type(getRoomName) == "function" and getRoomName(id) or nil
+end
+
+function hunt.oakNeighbors(room)
+    local area = hunt.oakPatrol
+    local exits = type(getRoomExits) == "function" and getRoomExits(room)
+    local known = {}
+    if type(exits) == "table" then
+        for key, id in pairs(exits) do
+            local direction = shortDirections[key] or key
+            if opposites[direction] then known[direction] = tonumber(id) end
+        end
+    end
+    for direction, id in pairs(area.links[room] or {}) do known[direction] = id end
+    if room == area.returnFrom and area.returnDirection and not known[area.returnDirection] then
+        known[area.returnDirection] = area.returnTo
+    end
+    return known
+end
+
+function hunt.oakReturnDirection(room, choices)
+    local visited, queue = { [room] = true }, {}
+    for _, choice in ipairs(choices) do
+        if not visited[choice.room] then
+            visited[choice.room] = true
+            queue[#queue + 1] = { room = choice.room, direction = choice.direction }
+        end
+    end
+    local index = 1
+    while queue[index] and index <= 128 do
+        local current = queue[index]
+        if hunt.isOakRoom(hunt.oakRoomName(current.room)) then return current.direction end
+        local loops = hunt.loopExits[current.room] or {}
+        for direction, destination in pairs(hunt.oakNeighbors(current.room)) do
+            if not loops[direction] and not visited[destination] then
+                visited[destination] = true
+                queue[#queue + 1] = { room = destination, direction = current.direction }
+            end
+        end
+        index = index + 1
+    end
+end
+
+function hunt.oakDirection(preferred)
+    local area, room = hunt.oakPatrol, hunt.room
+    if not area or not room then return end
+    local neighbors = hunt.oakNeighbors(room)
+    local loops = hunt.loopExits[room] or {}
+    local blocked = area.blocked[room] or {}
+    local inside = hunt.isOakRoom(hunt.roomTitle)
+    local back = opposites[hunt.lastDirection]
+    local now = getEpoch()
+    local best, bestAge, choices = nil, nil, {}
+    for _, direction in ipairs(hunt.exits) do
+        local destination = neighbors[direction]
+        if destination and destination ~= room and not loops[direction]
+            and not (hunt.escapeTried and hunt.escapeTried[direction])
+            and now >= (blocked[direction] or 0) then
+            if not inside then
+                choices[#choices + 1] = { room = destination, direction = direction }
+            elseif hunt.isOakRoom(hunt.oakRoomName(destination)) then
+                if direction == preferred then return direction end
+                local age = area.visits[destination] or 0
+                if not best or age < bestAge or (age == bestAge and best == back and direction ~= back) then
+                    best, bestAge = direction, age
+                end
+            end
+        end
+    end
+    if not inside then best = hunt.oakReturnDirection(room, choices) end
+    if best then
+        area.noRouteRoom = nil
+    elseif area.noRouteRoom ~= room then
+        message("No confirmed exit into Oak Woods or the clearings. Auto-walk is waiting.")
+        area.noRouteRoom = room
+    end
+    return best
+end
+
+function hunt.rejectOakWalk(now)
+    local area, movement = hunt.oakPatrol, hunt.pendingDirection
+    if not area or not movement or hunt.lastAction ~= "walk" then return false end
+    if movement.room then
+        area.blocked[movement.room] = area.blocked[movement.room] or {}
+        area.blocked[movement.room][movement.direction] = now + 8
+    end
+    hunt.pendingDirection = nil
+    hunt.needsLook, hunt.lookAfter = true, now
+    releaseActionDelay()
+    return true
 end
 
 function hunt.nestsLootContainers()
@@ -2337,9 +2467,12 @@ local function handleDeath(line)
         or line:match("^The .+ lets out a guttural moan and crashes heavily to the ground%.$")
         or line:match("^The .+ collapses to the ground a final time with a massive THUD%.$")) then return false end
     hunt.rejectedTargets, hunt.pickupTried = {}, {}
-    if line:match("^But the .+ is dead!$") then
-        hunt.groupAttack = nil
-    else
+    local dead = line:lower():match("^but the (.+) is dead!$")
+        or line:lower():match("^the (.-) scrabbles at the ground and squeals before becoming still%.$")
+    if dead and hunt.attackReply and combatantIdentity(dead) == hunt.attackReply.identity then
+        hunt.attackReply, hunt.attackReplyMisses = nil, 0
+    end
+    if not line:match("^But the .+ is dead!$") then
         hunt.stripTried = {}
     end
     if noviceDeath or line:match("^But the .-novice mercenary is dead!$") then hunt.yardCombat = nil end
@@ -3001,8 +3134,8 @@ local function onOutput(line)
     end
     local queueChanged = line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full")
     if queueChanged then
-        if hunt.rangeReply or hunt.groupAttack then
-            hunt.rangeReply, hunt.groupAttack = nil, nil
+        if hunt.rangeReply or hunt.attackReply then
+            hunt.rangeReply, hunt.attackReply = nil, nil
             refreshTarget()
             hunt.readyAt = now + 0.5
         end
@@ -3018,8 +3151,8 @@ local function onOutput(line)
         if hunt.rangeReply then
             hunt.rangeReply.deadline = math.max(hunt.rangeReply.deadline, hunt.textReadyAt + 1)
         end
-        if hunt.groupAttack then
-            hunt.groupAttack.deadline = math.max(hunt.groupAttack.deadline, hunt.textReadyAt + 1)
+        if hunt.attackReply then
+            hunt.attackReply.deadline = math.max(hunt.attackReply.deadline, hunt.textReadyAt + 1)
         end
         if hunt.lootSwap and hunt.lootSwap.deadline then
             hunt.lootSwap.deadline = math.max(hunt.lootSwap.deadline, hunt.textReadyAt + settings.lootReplyTimeout)
@@ -3110,7 +3243,7 @@ local function onOutput(line)
                 end
             end
         end
-        if exits and hunt.inScope then
+        if exits and (hunt.inScope or hunt.oakPatrol) then
             local seen = {}
             hunt.exits = {}
             for token in exits:lower():gmatch("%S+") do
@@ -3143,6 +3276,15 @@ local function onOutput(line)
         return
     end
 
+    if hunt.pendingDirection and (line == "You cannot move in that direction." or line:match(" blocks you from leaving!$")) then
+        if rejectCrowdExit() or hunt.rejectOakWalk(now) or hunt.rejectYardWalk(now) then return end
+        hunt.pendingDirection = nil
+        if hunt.lastAction == "chase" then hunt.pursuit = nil end
+        if hunt.lastAction == "walk" then
+            hunt.walk = false
+            message("Auto-walk paused after a blocked exit.")
+        end
+    end
     if not hunt.inScope then return end
     if hunt.grindTurning then
         local stripped = hunt.grindStrip and line:match("^You strip the (.+)'s body%.$")
@@ -3215,21 +3357,25 @@ local function onOutput(line)
     readTacticalRank(line)
     if turnResult(line) then return end
     if handleRankFailure(line) then
-        hunt.yardCombat, hunt.rangeReply, hunt.groupAttack = nil, nil, nil
+        hunt.yardCombat, hunt.rangeReply, hunt.attackReply = nil, nil, nil
         return
     end
     if handleFlee(line) then
-        hunt.yardCombat = nil
+        hunt.yardCombat, hunt.attackReply = nil, nil
         return
     end
     if handleDeath(line) then return end
+
+    if hunt.attackReply and (line == "You're too tired to do that right now." or line == "You must stand up first!") then
+        hunt.attackReply, hunt.attackReplyMisses = nil, 0
+    end
 
     if line == "Just as you begin to attack, you suddenly lose all desire to engage in aggression for some reason!"
         and (hunt.lastAction == "attack" or hunt.lastAction == "turn") then
         local request = hunt.combatRequest
         if request and request.identity then
             request.awaiting = false
-            hunt.yardCombat, hunt.groupAttack = nil, nil
+            hunt.yardCombat, hunt.attackReply = nil, nil
             hunt.aggressionBlocked[request.identity] = true
             refreshTarget()
             releaseActionDelay()
@@ -3289,15 +3435,6 @@ local function onOutput(line)
             releaseRankDelay()
         end
         hunt.rankRecovery = nil
-    elseif (line == "You cannot move in that direction." or line:match(" blocks you from leaving!$"))
-        and hunt.pendingDirection then
-        if rejectCrowdExit() or hunt.rejectYardWalk(now) then return end
-        hunt.pendingDirection = nil
-        if hunt.lastAction == "chase" then hunt.pursuit = nil end
-        if hunt.lastAction == "walk" then
-            hunt.walk = false
-            message("Auto-walk paused after a blocked exit.")
-        end
     elseif line == "I don't see what you are referring to."
         or (line == "This power only works against undead." and hunt.lastAction == "turn") then
         -- A fresh room view can select a new mob before the old command fails.
@@ -3305,7 +3442,7 @@ local function onOutput(line)
         if (hunt.lastAction == "attack" or hunt.lastAction == "range" or hunt.lastAction == "turn")
             and request and request.awaiting and hunt.target and request.identity == hunt.targetIdentity then
             request.awaiting = false
-            hunt.yardCombat, hunt.rangeReply, hunt.groupAttack = nil, nil, nil
+            hunt.yardCombat, hunt.rangeReply, hunt.attackReply = nil, nil, nil
             if hunt.grindTurning and line == "This power only works against undead." then
                 hunt.notTurnable[hunt.targetDescription] = true
             end
@@ -3655,6 +3792,10 @@ local function chaseNext()
     if (party and party.leader) or seatedGroupmate() then return end
     local pursuit = hunt.pursuit
     if not pursuit or pursuit.departed or pursuit.origin ~= hunt.room or not hunt.roomClear then return end
+    if hunt.oakPatrol and hunt.oakDirection(pursuit.direction) ~= pursuit.direction then
+        hunt.pursuit = nil
+        return
+    end
 
     for _, direction in ipairs(hunt.exits) do
         if direction == pursuit.direction and not (hunt.loopExits[hunt.room] or {})[direction] then
@@ -3682,6 +3823,11 @@ local function walkNext(occupied)
         elseif occupied or not prepareGlobe or not ensureRighteousGlobe() then
             move(direction, "walk")
         end
+    end
+    if hunt.oakPatrol then
+        local direction = hunt.oakDirection()
+        if direction then walk(direction, true) end
+        return
     end
     if hunt.inMercenaryYard() and hunt.room and hunt.room >= 10811 and hunt.room <= 10820 then
         local direction = hunt.yardWalkDirection()
@@ -4222,7 +4368,8 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
             if treatAfterCombat(name, false, fatigue) then return true end
             hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
             hunt.finishEmergencyHealUp = false
-            if not hunt.huntingRoomAllowed(hunt.roomTitle) then
+            hunt.inScope = hunt.huntingRoomAllowed(hunt.roomTitle)
+            if not hunt.inScope and not hunt.oakPatrol then
                 hunt.stop("Recovered outside the selected hunting area.")
                 return true
             end
@@ -4251,6 +4398,10 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
         and ((party and party.leader) or seatedGroupmate()) then return true end
 
     if not occupied and lootNext(now, true) then return true end
+    if hunt.oakPatrol then
+        local direction = hunt.oakDirection()
+        if direction then move(direction, "escape"); return true end
+    end
 
     local best, fewest
     local back = opposites[hunt.lastDirection]
@@ -4466,24 +4617,24 @@ local function tick()
         message("Skipping " .. movement.direction .. ". It led back to the same room.")
     end
     if hunt.lastAction == "escape" and hunt.pendingDirection then rejectCrowdExit() end
-    if hunt.pendingDirection and hunt.lastAction == "walk" and hunt.inMercenaryYard() then
-        hunt.rejectYardWalk(now)
+    if hunt.pendingDirection and hunt.lastAction == "walk" then
+        if not hunt.rejectOakWalk(now) and hunt.inMercenaryYard() then hunt.rejectYardWalk(now) end
     end
     if hunt.defendReply then
         if not hunt.lowHealthRetreat and now < hunt.defendReply.deadline then return end
         hunt.defendReply = nil
     end
-    local pendingCombat = hunt.rangeReply or hunt.groupAttack
+    local pendingCombat = hunt.rangeReply or hunt.attackReply
     if pendingCombat then
         if not hunt.lowHealthRetreat and not hunt.knockedDown and now < pendingCombat.deadline then return end
-        if hunt.groupAttack and not hunt.lowHealthRetreat and not hunt.knockedDown then
-            hunt.groupAttackMisses = hunt.groupAttackMisses + 1
-            if hunt.groupAttackMisses >= 2 then
-                hunt.stop("No reply to two group attacks. Check combat before restarting.")
+        if hunt.attackReply and not hunt.lowHealthRetreat and not hunt.knockedDown then
+            hunt.attackReplyMisses = hunt.attackReplyMisses + 1
+            if hunt.attackReplyMisses >= 2 then
+                hunt.stop("No reply to two attacks. Check combat before restarting.")
                 return
             end
         end
-        hunt.rangeReply, hunt.groupAttack = nil, nil
+        hunt.rangeReply, hunt.attackReply = nil, nil
         if not hunt.lowHealthRetreat and not hunt.knockedDown then refreshTarget() end
     end
     if hunt.yardCombat then
@@ -4556,6 +4707,19 @@ local function tick()
     end
     if hunt.lowHealthRetreat
         and hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMonsterLimit) then return end
+    if hunt.oakPatrol and not hunt.inScope and hunt.roomTitle and not hunt.readingRoom
+        and hunt.walk and not following then
+        if hunt.needsLook then
+            if now >= hunt.lookAfter then lookRoom(now) end
+        elseif not seatedGroupmate() then
+            local direction = hunt.oakDirection()
+            if direction then
+                if sitting == true or hunt.lyingDown then issue("stand", 2, "stand")
+                else move(direction, "walk") end
+            end
+        end
+        return
+    end
     if not hunt.grindTurning and not following and hunt.inScope and not hunt.needsLook and not hunt.lookDeadline
         and not hunt.monLimitEnabled and withGroup and not hunt.canTurn and not groupHealerPresent and hunt.livingMobCount > 3 then
         backOutOfCrowd()
@@ -4810,6 +4974,11 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.sharedRoom, hunt.shareAll = nil, false
     hunt.allMobs = anyArea
     hunt.keepOakContainers = previous and previous.keepOakContainers or false
+    hunt.oakPatrol = previous and previous.oakPatrol
+    if not grindTurning and anyArea and hunt.oakPatrol == nil then
+        local room = gmcp and gmcp.Room and gmcp.Room.Info
+        if room and hunt.isOakRoom(room.name) then hunt.oakPatrol = hunt.newOakPatrol() end
+    end
     hunt.yardPractice = previous and previous.yardPractice or nil
     if hunt.yardPractice then
         hunt.yardPractice.inventory, hunt.yardPractice.pending, hunt.yardPractice.removedHeld = nil, nil, nil
@@ -4922,6 +5091,7 @@ function hunt.recoveryState()
         pickupRequest = hunt.pickupRequest, containerWork = hunt.containerWork,
         oakContainer = hunt.oakContainer,
         keepOakContainers = hunt.keepOakContainers,
+        oakPatrol = hunt.oakPatrol,
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
         strippedCorpses = hunt.strippedCorpses,
@@ -5161,6 +5331,7 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Coin pickup", hunt.grindCoinsEnabled }
         rows[#rows + 1] = { "Item pickup", hunt.grindItemsEnabled }
     else
+        rows[#rows + 1] = { "Area", hunt.oakPatrol and "Oak Woods and clearings" or "Any area" }
         rows[#rows + 1] = { "Target mode", hunt.targetMode }
         rows[#rows + 1] = { "Walking", hunt.walk == true }
         rows[#rows + 1] = { "Turn Undead", class == "cleric" and hunt.turnEnabled == true }
@@ -5212,6 +5383,7 @@ function hunt.command(action, commandName)
                 .. "Toggles: turn, walking, monlimit, group, share, loot, loot coins, loot items, strip, healup. Add on or off to set a toggle.\n"
                 .. "Use thehunt monlimit NUMBER to set the maximum living monsters.\n"
                 .. "Use thehunt stance auto|normal|aggressive|frenzied|careful|defensive. Short names work too.\n"
+                .. "Use thehunt area oak|any|auto to control Oak Woods patrol.\n"
                 .. "Other commands: targets undead|living|both, healer NAME|off, share NAME, wset.")
         end
     elseif grindCommand and action == "start" then
@@ -5236,7 +5408,7 @@ function hunt.command(action, commandName)
         message(grindCommand and (toggles.coins.status() .. "\n" .. toggles.items.status()) or huntLootStatus(),
             grindCommand and "GrindTurning" or "TheHunt")
     elseif (grindCommand and action ~= "status" and action ~= "stop" and command ~= "share" and not validToggle)
-        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "monlimit")) then
+        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "monlimit" or command == "area")) then
         message("Use grindturning start, stop, status, attack, group, share, loot coins, loot items, or strip. Use wset to select the attack style.")
     elseif validToggle then
         if not toggle.available or toggle.available() then
@@ -5254,6 +5426,20 @@ function hunt.command(action, commandName)
             hunt.huntStance = selected
         end
         message("Hunting stance: " .. stance.label(hunt.huntStance) .. ".")
+    elseif command == "area" and commandName == "thehunt" then
+        if not hunt.running or not hunt.allMobs then message("Start TheHunt before selecting an area."); return end
+        if value == "oak" then
+            hunt.oakPatrol = hunt.oakPatrol or hunt.newOakPatrol()
+        elseif value == "any" then
+            hunt.oakPatrol = false
+        elseif value == "auto" then
+            hunt.oakPatrol = hunt.isOakRoom(hunt.roomTitle) and (hunt.oakPatrol or hunt.newOakPatrol()) or nil
+        elseif value ~= "" then
+            message("Use thehunt area oak, any, or auto.")
+            return
+        end
+        if value ~= "" then refreshTarget(); hunt.needsLook = true end
+        message(huntAreaStatus())
     elseif command == "monlimit" then
         local limit = value:match("^%d+$") and tonumber(value)
         if limit and limit <= 9999 then
