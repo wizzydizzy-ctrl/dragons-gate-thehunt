@@ -5323,7 +5323,7 @@ ensureRighteousGlobe = function()
     return false
 end
 
-local function recoverySpell(name, preferred, kind, now)
+local function recoverySpell(name, preferred, kind, now, fatigue, minimumWeaves)
     local state = characterHud(name)
     local level = spellcastingLevel(name, state)
     if not level then return nil, requestSpellcastingLevel(now) end
@@ -5333,7 +5333,7 @@ local function recoverySpell(name, preferred, kind, now)
     local counts, waiting = runeSupply(name, state, now)
     if waiting then return nil, true end
     if not counts then return end
-    local minimumWeaves = hunt.grindTurning and kind == "vigor" and 1 or settings.reserveWeaves
+    minimumWeaves = minimumWeaves or (hunt.grindTurning and kind == "vigor" and 1 or settings.reserveWeaves)
     local eligible = spellEligibility(name, state, level, prepared)
     local effect = kind == "heal" and 19 or 21
     local best, preferredSpell, nearMinimum
@@ -5347,7 +5347,8 @@ local function recoverySpell(name, preferred, kind, now)
                             if (counts[rune] or 0) <= minimumWeaves + 1 then nearMinimum = true; break end
                         end
                     end
-                    if runesAvailable(record, counts, minimumWeaves) then
+                    if (not fatigue or not record.cost or record.cost <= fatigue)
+                        and runesAvailable(record, counts, minimumWeaves) then
                         local delay = math.max(record.delay or 0, 3) + 0.25
                         if record.name == preferred then
                             if not (hunt.grindTurning and kind == "vigor") then
@@ -5470,7 +5471,9 @@ function hunt.recoverFatigue(name, fatigue, canCast, now, repeatUntilRecovered)
         if race == "dragon" and now < (hunt.dragonVigorUntil or 0) then return true end
         if canCast then
             if now < hunt.nextVigor then return repeatUntilRecovered == true end
-            local spell, waiting = recoverySpell(nameKey, profile.vigor, "vigor", now)
+            local heartLow = profile.groupHealer and not hunt.grindTurning and fatigue and fatigue < settings.clearRoomFatigue
+            local spell, waiting = recoverySpell(nameKey, profile.vigor, "vigor", now,
+                heartLow and fatigue or nil, heartLow and 1 or nil)
             if waiting then return true end
             if spell then
                 hunt.nextVigor = now + settings.spellRetry
@@ -6215,8 +6218,11 @@ local function tick()
 
     if not grindTurning and hunt.inScope and not healingUrgently then
         if hunt.prayer or (hunt.psiVigorReply and now < hunt.psiVigorReply) then return end
-        if hunt.target and not hunt.roomClear and not hunt.needsLook and (not pursuing or lowFatigue) then
-            if lowFatigue then
+        local heartNeedsVigor = profile.groupHealer and fatigue and fatigue < settings.clearRoomFatigue
+        if hunt.target and not hunt.roomClear and not hunt.needsLook and (not pursuing or lowFatigue or heartNeedsVigor) then
+            if heartNeedsVigor then
+                if hunt.recoverFatigue(name, fatigue, canCast, now, true) then return end
+            elseif lowFatigue then
                 hunt.recoverFatigue(name, fatigue, canCast, now, true)
                 return
             elseif isDragon and fatigue and fatigue <= settings.dragonCombatVigorFatigue and canCast
