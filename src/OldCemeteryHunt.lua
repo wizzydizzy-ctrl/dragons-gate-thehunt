@@ -177,6 +177,7 @@ local attackVerbs = {
     claws = "claw", bite = "bite", weapon = "kill", missile = "fire",
     brawl = "punch", ma = "martial backhand at",
 }
+local naturalAttackVerbs = { breathe = "breathe", sting = "sting" }
 local attackReplyVerbs = { claw = true, bite = true, punch = true, swing = true, engage = true,
     try = true, fire = true, shoot = true, backhand = true, kick = true, strike = true }
 local styleAliases = { claw = "claws", spell = "spells" }
@@ -484,6 +485,8 @@ local function selectedStyle()
 end
 
 local function effectiveStyle(mode, readied)
+    if (mode == "auto" or mode == "weapon") and not hunt.grindTurning and hunt.practiceStyle and hunt.weaponRotationEnabled ~= false
+        and (hunt.weaponRotationEnabled == true or hunt.inMercenaryYard()) then return hunt.practiceStyle end
     if mode == "spells" then
         if readied == true then return "weapon" end
         if readied == false then return "spells" end
@@ -523,6 +526,7 @@ function hunt.setWset(mode, subtype)
     if mode ~= "auto" and mode ~= "spells" and not attackVerbs[mode] then return end
 
     hunt.fatigueFallback = nil
+    hunt.practiceStyle = nil
     hunt.wsetMode = mode
     hunt.wsetWeaponType = mode == "weapon" and type(subtype) == "string" and subtype:lower() or nil
     syncWset()
@@ -550,13 +554,7 @@ local function characterIdentity(name, state)
     return combatProfiles.identity(status, displayed, dragonPaths[name])
 end
 
-function hunt.scoutBlockedAtNight()
-    local _, name = vitals()
-    local nameKey = normalized(name)
-    local state = characterHud(nameKey)
-    local _, race = characterIdentity(nameKey, state)
-    if race == "" or race == "leuian" or race == "hithual" or race == "wyrm"
-        or race:find("dragon", 1, true) then return false end
+function hunt.gameIsNight(state)
     local gameTime = state and state.clock and state.clock.game_time
     if type(gameTime) == "string" then
         local hour, minute, suffix = gameTime:match("^(%d%d?):(%d%d) ([AP]M)$")
@@ -566,7 +564,17 @@ function hunt.scoutBlockedAtNight()
             return hour >= settings.scoutNightStarts or hour < settings.scoutDayStarts
         end
     end
-    return hunt.daylightPeriod == "Night"
+    if hunt.daylightPeriod then return hunt.daylightPeriod == "Night" end
+end
+
+function hunt.scoutBlockedAtNight()
+    local _, name = vitals()
+    local nameKey = normalized(name)
+    local state = characterHud(nameKey)
+    local _, race = characterIdentity(nameKey, state)
+    if race == "" or race == "leuian" or race == "hithual" or race == "wyrm"
+        or race:find("dragon", 1, true) then return false end
+    return hunt.gameIsNight(state) == true
 end
 
 local function currentClass(name)
@@ -3245,6 +3253,14 @@ do
         { skill = "blunt weapons", word = "mace", name = "short iron mace" },
         { skill = "sharp weapons", word = "sword" },
     }
+    local naturalPractice = {
+        { skill = "biting", style = "bite", label = "Biting" },
+        { skill = "clawing", style = "claws", label = "Clawing" },
+        { skill = "breath weapon", style = "breathe", label = "Breath Weapon" },
+        { skill = "stinging", style = "sting", label = "Stinging" },
+    }
+    local naturalSkills = { biting = "biting", clawing = "clawing", ["breath weapon"] = "breath weapon",
+        ["breath attack"] = "breath weapon", stinging = "stinging" }
 
     function hunt.inMercenaryYard()
         return hunt.allMobs and not hunt.grindTurning
@@ -3302,8 +3318,12 @@ do
             end
         elseif slot:match("%(right hand%)") or slot:match("%(both hands%)") then
             scan.held = item
-        elseif slot:match("%(left hand%)") and not yardHasWord(item, "lantern") then
-            scan.leftHand = item
+        elseif slot == "(shield arm)" or slot == "(left hand)" then
+            if yardHasWord(item, "shield") or yardHasWord(item, "buckler") or yardHasWord(item, "targe") then
+                scan.shield = item
+            elseif not (yardHasWord(item, "lantern") or yardHasWord(item, "lamp") or yardHasWord(item, "torch")) then
+                scan.leftHand = item
+            end
         end
     end
 
@@ -3323,6 +3343,8 @@ do
         if label == "focus force" then
             if uses > 0 then work.focusOff = nil end
             work.focusUses = uses
+        elseif naturalSkills[label] then
+            work.skills[naturalSkills[label]] = { uses = uses, level = level }
         else
             for _, choice in ipairs(yardWeapons) do
                 if choice.skill == label then
@@ -3381,15 +3403,28 @@ do
         end
         local ready = lower:match("^you now feel prepared to train further in (.-)[.!]$")
             or lower:match("^you are ready to train your skill in (.-)[.!]$")
+        ready = naturalSkills[ready] or ready
         if ready == "focus force" then
             work.focusUses, work.directSkillAt = 0, os.time()
-        elseif ready and work.skills[ready] then
-            work.skills[ready].uses, work.directSkillAt = 0, os.time()
+        elseif ready then
+            if work.skills[ready] then work.skills[ready].uses = 0
+            elseif naturalSkills[ready] then work.skills[ready] = { uses = 0 }
+            else ready = nil end
+            if ready then work.directSkillAt = os.time() end
         end
         if lower:match("^you get a bonus of .+ because you are focusing your blows") then
             work.focusOff = nil
         end
         if lower == "you no longer concentrate on all your attacks!" then work.focusOff = true end
+        local style = hunt.practiceStyle
+        if naturalAttackVerbs[style] and hunt.lastAction == "attack"
+            and (lower:match("^you haven't developed a breath weapon") or lower:match("^you can't sting")
+                or lower:match("^you cannot sting")
+                or lower:match("^you don't have .-skill")) then
+            work.unavailable = work.unavailable or {}
+            work.unavailable[style] = true
+            releaseActionDelay()
+        end
         if lower:match("^your .+ just broke!") then
             work.inventory, work.removedHeld = nil, nil
         end
@@ -3416,6 +3451,9 @@ do
             elseif lower == "items carried:" then pending.section = "carried"
             elseif lower:match("^your inventory totals ") and pending.section == "carried" then
                 work.inventory = pending.inventory or { carried = {} }
+                if pending.confirmShield and not work.inventory.shield then
+                    return hunt.stop("Could not identify the readied shield before switching to claws.")
+                end
                 local count = pending.count or 0
                 hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
                 yardFinish(work)
@@ -3435,7 +3473,7 @@ do
         if not work.pending then return end
 
         local item
-        if kind == "remove" then
+        if kind == "remove" or kind == "free shield hand" then
             item = lower:match("^you remove your (.+)%.$") or lower:match("^you return your (.+)%.$")
                 or lower:match("^you sling your (.+)%.$") or lower:match("^you unready your (.+)%.$")
         elseif kind == "get" then
@@ -3459,6 +3497,9 @@ do
             if not inv then return hunt.stop("Weapon inventory changed during rotation. Check your equipment before restarting.") end
             if kind == "remove" then
                 inv.held, work.stow, work.removedHeld = nil, name, true
+                inv.carried[#inv.carried+1] = name
+            elseif kind == "free shield hand" then
+                inv.shield, work.shieldRemoved = nil, true
                 inv.carried[#inv.carried+1] = name
             elseif kind == "get" then
                 inv.carried[#inv.carried+1] = name
@@ -3493,10 +3534,43 @@ do
         end
     end
 
+    local function selectPracticeStyle(style)
+        if hunt.practiceStyle ~= style then
+            hunt.practiceStyle = style
+            syncWset()
+            for _, practice in ipairs(naturalPractice) do
+                if practice.style == style then message("Practicing " .. practice.label .. "."); break end
+            end
+        end
+    end
+
+    local function stowPracticeWeapon(work)
+        local inv = work.inventory
+        if not work.stow and not inv.held then return false end
+        if inv.packs ~= 1 then
+            hunt.stop("Weapon rotation needs one carried backpack for your practice weapons.")
+        elseif inv.closed then
+            yardIssue(work, "open backpack", "open")
+        elseif work.stow then
+            local word = availableWeaponWord(work.stow)
+            local selector = word and yardWeaponSelector(inv.carried, work.stow, word)
+            if selector then yardIssue(work, "put " .. selector .. " in backpack", "stow", work.stow)
+            else hunt.stop("Could not identify the previous weapon to put in your backpack.") end
+        else
+            local word = availableWeaponWord(inv.held)
+            if word then yardIssue(work, "remove " .. word, "remove", inv.held)
+            else hunt.stop("Could not identify the readied weapon to remove.") end
+        end
+        return true
+    end
+
     function hunt.stepWeaponPractice(data)
         local inYard = hunt.inMercenaryYard()
         local rotate = hunt.weaponRotationEnabled
-        if hunt.grindTurning or (not inYard and rotate ~= true) then return false end
+        if hunt.grindTurning or (not inYard and rotate ~= true) then
+            selectPracticeStyle(nil)
+            return false
+        end
         local mode = selectedStyle()
         local weaponPractice = mode == "weapon" or (mode == "auto" and
             (rotate == true or data.weapon_readied == true or hunt.weaponPractice and hunt.weaponPractice.rotating))
@@ -3509,10 +3583,11 @@ do
         end
         if not weaponPractice or rotate == false or not hunt.target
             or (rotate == nil and hunt.targetDescription ~= "novice mercenary") then
-            if not weaponPractice or rotate == false then work.rotating = nil end
+            if not weaponPractice or rotate == false then work.rotating = nil; selectPracticeStyle(nil) end
             return false
         end
         work.rotating = true
+        if work.shieldRemoved and data.shield_readied == false then work.shieldRemoved = nil end
 
         local choice, lowest
         for _, candidate in ipairs(yardWeapons) do
@@ -3525,9 +3600,24 @@ do
                 choice, lowest = candidate, skill.level
             end
         end
-        if not choice then
-            hunt.stop("Piercing, Blunt, and Sharp Weapons are all ready to train.")
-            return true
+        local natural
+        if choice then
+            selectPracticeStyle(nil)
+        else
+            for _, practice in ipairs(naturalPractice) do
+                local skill = work.skills[practice.skill]
+                if skill and skill.uses > 0 and not (work.unavailable and work.unavailable[practice.style]) then
+                    natural = practice.style
+                    break
+                end
+            end
+            if not natural then
+                hunt.stop("All available weapon and natural attack practice is complete.")
+                return true
+            elseif natural ~= "claws" then
+                selectPracticeStyle(natural)
+                return false
+            end
         end
 
         local inv = work.inventory
@@ -3535,6 +3625,30 @@ do
             and not work.removedHeld) then
             yardIssue(work, "inventory", "inventory")
             return true
+        end
+
+        if natural then
+            if stowPracticeWeapon(work) then return true end
+            if data.weapon_readied == true and not work.removedHeld then
+                hunt.stop("Could not identify the readied weapon before switching to claws.")
+                return true
+            end
+            if data.weapon_readied ~= false then return true end
+            local day = hunt.gameIsNight(characterHud(normalized(hunt.character))) == false
+            if day and inv.shield then
+                local word = availableWeaponWord(inv.shield)
+                if word then yardIssue(work, "remove " .. word, "free shield hand", inv.shield)
+                else hunt.stop("Could not identify the readied shield before switching to claws.") end
+                return true
+            end
+            if day and data.shield_readied == true and not work.shieldRemoved then
+                work.inventory = nil
+                yardIssue(work, "inventory", "inventory")
+                work.pending.confirmShield = true
+                return true
+            end
+            selectPracticeStyle(natural)
+            return false
         end
 
         if (not inv.held and inv.leftHand and data.weapon_readied == true)
@@ -3556,21 +3670,7 @@ do
             return true
         end
         if inv.closed then yardIssue(work, "open backpack", "open"); return true end
-
-        if work.stow then
-            local word = availableWeaponWord(work.stow)
-            local selector = word and yardWeaponSelector(inv.carried, work.stow, word)
-            if selector then yardIssue(work, "put " .. selector .. " in backpack", "stow", work.stow)
-            else hunt.stop("Could not identify the previous weapon to put in your backpack.") end
-            return true
-        end
-
-        if inv.held then
-            local word = availableWeaponWord(inv.held)
-            if word then yardIssue(work, "remove " .. word, "remove", inv.held)
-            else hunt.stop("Could not identify the readied weapon to remove.") end
-            return true
-        end
+        if stowPracticeWeapon(work) then return true end
 
         for _, item in ipairs(inv.carried) do
             if yardWeaponFits(item, choice) then
@@ -5113,9 +5213,9 @@ local function attackNext(readied, fatigue, now)
         end
         style = profile.melee or "claws"
     end
-    local verb = attackVerbs[style]
+    local verb = attackVerbs[style] or naturalAttackVerbs[style]
     if not verb then return end
-    if verb == "claw" then
+    if verb == "claw" or naturalAttackVerbs[style] then
         if not fatigue then return end
         if fatigue < settings.combatFatigue then
             hunt.recoverFatigue(hunt.character, fatigue, readied == false, now, true)
@@ -5626,6 +5726,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         if room and hunt.isOakRoom(room.name) then hunt.oakPatrol = hunt.newOakPatrol() end
     end
     hunt.weaponPractice = previous and (previous.weaponPractice or previous.yardPractice) or nil
+    hunt.practiceStyle = previous and previous.practiceStyle or nil
     if hunt.weaponPractice then
         hunt.weaponPractice.inventory, hunt.weaponPractice.pending, hunt.weaponPractice.removedHeld = nil, nil, nil
     end
@@ -5745,6 +5846,7 @@ function hunt.recoveryState()
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
         weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering, weaponPractice = hunt.weaponPractice,
+        practiceStyle = hunt.practiceStyle,
         pickupRequest = hunt.pickupRequest, containerWork = hunt.containerWork,
         rogueStow = hunt.rogueStow,
         oakContainer = hunt.oakContainer,
