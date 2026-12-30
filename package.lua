@@ -74,7 +74,7 @@ local profiles = data.DragonGateCombatProfiles
 local engine
 local savedFields = {
     wsetMode = "string", wsetWeaponType = "string", targetMode = "string",
-    huntStance = "string", weaponRotationEnabled = "boolean",
+    huntStance = "string", weaponRotationEnabled = "boolean", scoutEnabled = "boolean",
     turnEnabled = "boolean", monLimitEnabled = "boolean", monLimit = "number", groupEnabled = "boolean",
     coinsEnabled = "boolean", itemsEnabled = "boolean", stripEnabled = "boolean", healUpEnabled = "boolean",
     grindGroupEnabled = "boolean", grindAttackEnabled = "boolean",

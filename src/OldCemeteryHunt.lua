@@ -111,6 +111,7 @@ local hunt = { events = {}, paused = {}, wsetMode = savedWset, wsetWeaponType = 
     monLimit = previousHunt and previousHunt.monLimit or 3,
     huntStance = previousHunt and previousHunt.huntStance or "auto",
     weaponRotationEnabled = previousHunt and previousHunt.weaponRotationEnabled,
+    scoutEnabled = previousHunt and previousHunt.scoutEnabled == true or false,
     namedHealer = previousHunt and previousHunt.namedHealer,
     lootEnabled = not previousHunt or previousHunt.lootEnabled ~= false,
     grindAttackEnabled = not previousHunt or previousHunt.grindAttackEnabled ~= false,
@@ -142,6 +143,8 @@ local settings = {
     recoveryReplyTimeout = 12,
     recoveryQueueGrace = 5,
     roomReplyTimeout = 3,
+    scoutReplyTimeout = 4,
+    scoutRetryDelay = 10,
     combatReplyTimeout = 10,
     defendRetryDelay = 8,
     snarlingCorpseMemory = 120,
@@ -1261,6 +1264,7 @@ local function onRoomChange()
             area.returnFrom, area.returnTo, area.returnDirection = id, hunt.room, opposites[hunt.lastDirection]
         end
     end
+    hunt.scoutScan, hunt.scoutRetryAt = nil, nil
     if hunt.lastDirection and (hunt.lastAction == "walk" or hunt.lastAction == "chase" or hunt.lastAction == "escape") then
         releaseActionDelay()
     end
@@ -1313,6 +1317,7 @@ local function onRoomTitle(title)
     end
     if hunt.roomTitle and hunt.roomTitle ~= title then resetRoomActions() end
     hunt.roomTitle = title
+    hunt.scoutScan = nil
     if not hunt.grindTurning and hunt.isOakRoom(title) then hunt.keepOakContainers = true end
     if not hunt.grindTurning and hunt.allMobs then
         local area = hunt.oakPatrol
@@ -1369,43 +1374,49 @@ local function rememberSnarlingCorpses()
     } or nil
 end
 
-local function parseMobList(list)
-    local now = getEpoch()
+local function roomMobEntries(list)
     list = list:lower():gsub("%s+", " "):gsub("%s*%.%s*$", "")
-    local entryStart = "(the %d+%a+%s+)"
-    list = list:gsub(",?%s+and%s+" .. entryStart, "\n%1"):gsub(",%s+" .. entryStart, "\n%1")
-    local entries, petKeywords, living = {}, {}, {}
-    local unknownPet = false
+    local prefix = "(the %d+%a+%s+)"
+    list = list:gsub(",?%s+and%s+" .. prefix, "\n%1"):gsub(",%s+" .. prefix, "\n%1")
+    local entries = {}
     for part in list:gmatch("[^\n]+") do
         local ordinal, description = part:match("^%s*the (%d+%a+)%s+(.-)%s*$")
-        if description and not description:gsub("%b()", ""):find("[()]") then
-            local pet = false
-            for annotation in description:gmatch("%b()") do
-                if annotation:find("%f[%a]collar%f[%A]") then pet = true end
+        if not description or description:gsub("%b()", ""):find("[()]") then return nil end
+        local pet
+        for annotation in description:gmatch("%b()") do
+            if annotation:find("%f[%a]collar%f[%A]") then pet = true end
+        end
+        description = description:gsub("%s*%b()", ""):gsub("%s+$", "")
+        local corpse = not monsterKeywords[description] and description:match("^(.-) corpse$")
+        local name = corpse or description
+        local keyword = cemeteryUndead[name] or (name == "grave robber" and "robber")
+            or (hunt.allMobs and monsterKeywords[name])
+        entries[#entries + 1] = { name = name, keyword = keyword, ordinal = ordinal, corpse = corpse, pet = pet }
+    end
+    return entries
+end
+
+local function parseMobList(list)
+    local now = getEpoch()
+    local found = roomMobEntries(list)
+    if not found then hunt.unparsedMobList = true; return end
+    local entries, petKeywords, living = {}, {}, {}
+    local unknownPet = false
+    for _, entry in ipairs(found) do
+        local name, keyword = entry.name, entry.keyword
+        if entry.pet then
+            hunt.hasPet = true
+            local petKeyword = monsterKeywords[name] or keyword
+            if petKeyword then petKeywords[petKeyword] = true else unknownPet = true end
+            for word in name:gmatch("[a-z0-9'-]+") do petKeywords[word] = true end
+        elseif name ~= "mercenary instructor" then
+            if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then hunt.skeletonRoom = true end
+            if not entry.corpse then
+                hunt.livingMobCount = hunt.livingMobCount + 1
+                living[name] = (living[name] or 0) + 1
+                entry.livingPosition = living[name]
             end
-            description = description:gsub("%s*%b()", ""):gsub("%s+$", "")
-            local corpse = not monsterKeywords[description] and description:match("^(.-) corpse$")
-            local name = corpse or description
-            local keyword = cemeteryUndead[name] or (name == "grave robber" and "robber")
-                or (hunt.allMobs and monsterKeywords[name])
-            if pet then
-                hunt.hasPet = true
-                local petKeyword = monsterKeywords[name] or keyword
-                if petKeyword then petKeywords[petKeyword] = true else unknownPet = true end
-                for word in name:gmatch("[a-z0-9'-]+") do petKeywords[word] = true end
-            elseif name ~= "mercenary instructor" then
-                if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then hunt.skeletonRoom = true end
-                if not corpse then
-                    hunt.livingMobCount = hunt.livingMobCount + 1
-                    living[name] = (living[name] or 0) + 1
-                end
-                if keyword then
-                    entries[#entries + 1] = { name = name, keyword = keyword, ordinal = ordinal, corpse = corpse,
-                        livingPosition = not corpse and living[name] }
-                end
-            end
-        else
-            hunt.unparsedMobList = true
+            if keyword then entries[#entries + 1] = entry end
         end
     end
 
@@ -2012,6 +2023,134 @@ function hunt.rejectOakWalk(now)
     hunt.needsLook, hunt.lookAfter = true, now
     releaseActionDelay()
     return true
+end
+
+function hunt.scoutRoomCount(list, limit)
+    local entries = roomMobEntries(list or "")
+    if not entries then return end
+    local living, targets = 0, 0
+    local pets = {}
+    for _, entry in ipairs(entries) do
+        if entry.pet then
+            pets[entry.keyword or entry.name] = true
+            for word in entry.name:gmatch("[a-z0-9'-]+") do pets[word] = true end
+        elseif not entry.corpse and entry.name ~= "mercenary instructor" then
+            living = living + 1
+        end
+    end
+    if living > limit then return end
+    for _, entry in ipairs(entries) do
+        if entry.keyword and not entry.pet and not entry.corpse and entry.name ~= "mercenary instructor"
+            and targetAllowed(classifiedUndead(entry.name, entry.keyword)) then
+            local overlapsPet = false
+            for word in pairs(pets) do
+                if word:sub(1, #entry.keyword) == entry.keyword then overlapsPet = true; break end
+            end
+            if not overlapsPet then targets = targets + 1 end
+        end
+    end
+    if targets > 0 or living == 0 then return targets end
+end
+
+function hunt.readScout(line)
+    local scan = hunt.scoutScan
+    if not scan or scan.complete then return false end
+    local title = line:match("^%[([%a][^%]]*)%]$")
+    local exits = line:match("^Obvious paths:") or line:match("^Obvious exits:")
+    local missing = line == "There is nothing in that direction!" or line:match("^It's too dark to see anything!")
+        or line == "You cannot see in that direction." or line == "You can't see in that direction."
+    if line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
+        scan.discard = true
+        if line == "** Command Queue Cleared." then scan.deadline = getEpoch() end
+        return false
+    end
+    if title then
+        if scan.view then scan.discard = true end
+        scan.view = { title = title }
+        return true
+    end
+    local view = scan.view
+    if missing or exits then
+        if exits and not view then scan.discard = true end
+        if view and not missing and not view.occupied and not view.incomplete
+            and (not view.mobs or view.mobs:match("%.$")) and hunt.huntingRoomAllowed(view.title) then
+            local entry = scan.exits[scan.index]
+            entry.targets = hunt.scoutRoomCount(view.mobs, scan.limit)
+        end
+        scan.view, scan.index = nil, scan.index + 1
+        scan.complete = scan.index > #scan.exits
+        return true
+    end
+    if not view then return false end
+
+    if line:match("^In the area is ") or line:match("^In the area are ")
+        or line:match("^In the room is ") or line:match("^In the room are ") then
+        view.occupied = true
+        return true
+    end
+    local mobs = line:match("^You see (the %d+%a+ .+)$")
+    if mobs then
+        view.mobs = view.mobs and view.mobs:gsub("%.$", "") .. ", " .. mobs or mobs
+        return true
+    end
+    if view.mobs and not view.mobs:match("%.$") then
+        if #view.mobs + #line <= 4096 then view.mobs = view.mobs .. " " .. line
+        else view.incomplete = true end
+        return true
+    end
+    -- Keep remote room prose away from the local ground-loot and combat readers.
+    return not (line:match("^The .- at you!") or line:match("^Your .+ takes %d+ points? of ")
+        or line:match("^An? .+ enters, following ") or line:match("^An? .+ runs in from ")
+        or line:match("^An? .+ leaps from the shadows!") or line:match("^%a.- just entered ")
+        or line:match("^%a.- just went ") or line:match("^%[[%d.]+ sec%. delay%]$"))
+end
+
+function hunt.scoutDirection(now)
+    local scan = hunt.scoutScan
+    if scan then
+        if not scan.complete then return end
+        local best
+        local back = opposites[hunt.lastDirection]
+        for _, option in ipairs(scan.exits) do
+            if option.targets and (not best or option.targets > best.targets
+                or (option.targets == best.targets and (option.age < best.age
+                    or (option.age == best.age and best.direction == back and option.direction ~= back)))) then
+                best = option
+            end
+        end
+        if best and not scan.discard and now <= scan.deadline then return best.direction end
+        hunt.scoutScan = nil
+        hunt.scoutRetryAt = now + settings.scoutRetryDelay
+        if scan.discard then hunt.needsLook, hunt.lookAfter = true, now
+        else message("No scouted exit fits the monster limit and player check. Waiting to scout again.") end
+        return
+    end
+    if now < (hunt.scoutRetryAt or 0) then return end
+
+    local area, room = hunt.oakPatrol, hunt.room
+    local neighbors = area and room and hunt.oakNeighbors(room)
+    local blocked = area and area.blocked[room] or hunt.yardBlockedExits or {}
+    local loops = hunt.loopExits[room] or {}
+    local choices = {}
+    for _, direction in ipairs(hunt.exits) do
+        local destination = neighbors and neighbors[direction]
+        local title = destination and hunt.oakRoomName(destination)
+        local blockedUntil = blocked[direction]
+        if not loops[direction] and blockedUntil ~= true and now >= (blockedUntil or 0)
+            and (not destination or destination ~= room) and (not title or hunt.isOakRoom(title)) then
+            choices[#choices + 1] = { direction = direction, age = (area and area.visits[destination]) or 0 }
+        end
+    end
+    if #choices == 0 then return end
+    local limit = hunt.monLimit
+    local _, groupmates, healer = roomOccupied()
+    if not hunt.monLimitEnabled and groupmates and next(groupmates) and not healer and not hunt.canTurn then
+        limit = math.min(limit, 3)
+    end
+    hunt.scoutScan = { exits = choices, index = 1, limit = limit, deadline = now + settings.scoutReplyTimeout }
+    hunt.sendingScout = true
+    for _, choice in ipairs(choices) do send("look " .. choice.direction) end
+    hunt.sendingScout = nil
 end
 
 function hunt.nestsLootContainers()
@@ -3171,6 +3310,7 @@ end
 
 local function onOutput(line)
     line = line:match("^[%s%c]*(.-)[%s%c]*$")
+    if hunt.readScout(line) then return end
     local now = getEpoch()
     hunt.gear:observe(line, now)
     if not hunt.running then return end
@@ -3634,7 +3774,7 @@ end
 
 function hunt.stop(reason)
     if not hunt.running then return end
-    hunt.pickupRequest = nil
+    hunt.pickupRequest, hunt.scoutScan = nil, nil
     hunt.running = false
     hunt.grindTurning = false
     hunt.sharedRoom, hunt.shareAll = nil, false
@@ -3954,6 +4094,18 @@ local function walkNext(occupied)
         elseif occupied or not prepareGlobe or not ensureRighteousGlobe() then
             move(direction, "walk")
         end
+    end
+    if hunt.scoutEnabled and (not hunt.oakPatrol or hunt.isOakRoom(hunt.roomTitle)) then
+        if sitting == true or hunt.lyingDown then
+            issue("stand", 2, "stand")
+        elseif occupied or not ensureRighteousGlobe() then
+            local direction = hunt.scoutDirection(getEpoch())
+            if direction then
+                hunt.scoutScan = nil
+                move(direction, "walk")
+            end
+        end
+        return
     end
     if hunt.oakPatrol then
         local direction = hunt.oakDirection()
@@ -4698,6 +4850,15 @@ local function tick()
             or "A hostile mob interrupted treatment at 50% HP or less. Finding a clear room to recover.")
     end
     local now = getEpoch()
+    local scan = hunt.scoutScan
+    if scan and not scan.complete then
+        if now < scan.deadline then return end
+        hunt.scoutScan, hunt.scoutRetryAt = nil, now + settings.scoutRetryDelay
+        hunt.needsLook, hunt.lookAfter = true, now
+    elseif scan and (not hunt.scoutEnabled or not hunt.walk or hunt.needsLook or hunt.lowHealthRetreat) then
+        hunt.scoutScan = nil
+        if scan.discard then hunt.needsLook, hunt.lookAfter = true, now end
+    end
     local prayer = hunt.prayer
     if prayer and (prayer.confirmed or (not (prayer.repeatUntilRecovered or prayer.beforeMoving) and prayer.answeredAt))
         and fatigue and fatigue > prayer.fatigue then
@@ -5116,6 +5277,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.grindTurning = grindTurning == true
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
+    hunt.scoutScan, hunt.scoutRetryAt = nil, nil
     hunt.loopExits = previous and previous.confirmedLoopExits or {}
     hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
     hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
@@ -5329,6 +5491,11 @@ local huntToggles = {
             return hunt.walk and "Auto-walk on." or "Auto-walk off."
         end,
     },
+    scout = {
+        field = "scoutEnabled",
+        status = function() return hunt.scoutEnabled and "Exit scouting on." or "Exit scouting off." end,
+        changed = function() hunt.scoutRetryAt = nil end,
+    },
     rotate = {
         field = "weaponRotationEnabled",
         status = function()
@@ -5476,6 +5643,7 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Area", hunt.oakPatrol and "Oak Woods and clearings" or "Any area" }
         rows[#rows + 1] = { "Target mode", hunt.targetMode }
         rows[#rows + 1] = { "Walking", hunt.walk == true }
+        rows[#rows + 1] = { "Exit scouting", hunt.scoutEnabled }
         local rotating = hunt.weaponRotationEnabled
         if rotating == nil then rotating = "Practice Yard only" end
         rows[#rows + 1] = { "Weapon rotation", rotating }
@@ -5525,7 +5693,7 @@ function hunt.command(action, commandName)
                 .. "Use wset to select the attack style.", "GrindTurning")
         else
             message("thehunt toggles the session. Explicit commands: start, stop, status, help.\n"
-                .. "Toggles: turn, walking, rotate, monlimit, group, share, loot, loot coins, loot items, strip, healup. Add on or off to set a toggle.\n"
+                .. "Toggles: turn, walking, scout, rotate, monlimit, group, share, loot, loot coins, loot items, strip, healup. Add on or off to set a toggle.\n"
                 .. "Use thehunt monlimit NUMBER to set the maximum living monsters.\n"
                 .. "Use thehunt stance auto|normal|aggressive|frenzied|careful|defensive. Short names work too.\n"
                 .. "Use thehunt area oak|any|auto to control Oak Woods patrol.\n"
@@ -5553,7 +5721,7 @@ function hunt.command(action, commandName)
         message(grindCommand and (toggles.coins.status() .. "\n" .. toggles.items.status()) or huntLootStatus(),
             grindCommand and "GrindTurning" or "TheHunt")
     elseif (grindCommand and action ~= "status" and action ~= "stop" and command ~= "share" and not validToggle)
-        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "monlimit" or command == "area" or command == "rotate")) then
+        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "monlimit" or command == "area" or command == "rotate" or command == "scout")) then
         message("Use grindturning start, stop, status, attack, group, share, loot coins, loot items, or strip. Use wset to select the attack style.")
     elseif validToggle then
         if not toggle.available or toggle.available() then
@@ -5706,7 +5874,7 @@ local ok, err = pcall(function()
     end
     addEvent("gmcp.Room.Info", onRoomChange)
     addEvent("gmcp.Room.WrongDir", function()
-        if not hunt.running then return end
+        if not hunt.running or hunt.scoutScan then return end
         if rejectCrowdExit() or hunt.rejectYardWalk(getEpoch()) then return end
         hunt.pendingDirection = nil
         if hunt.lastAction == "chase" then hunt.pursuit = nil end
@@ -5722,6 +5890,7 @@ local ok, err = pcall(function()
     addEvent("sysDataSendRequest", function(_, command)
         command = normalized(command)
         local verb = command:match("^%a+")
+        if hunt.scoutScan and not hunt.sendingScout then hunt.scoutScan.discard = true end
         if not hunt.sendingLoot and (verb == "get" or verb == "take" or verb == "drop" or verb == "put"
             or verb == "give" or verb == "throw" or verb == "shop" or verb == "ready"
             or verb == "remove" or verb == "unready" or verb == "wear") then
