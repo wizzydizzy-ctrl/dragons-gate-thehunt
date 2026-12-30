@@ -1347,7 +1347,8 @@ local function onRoomChange()
         end
     end
     hunt.scoutScan, hunt.scoutRetryAt, hunt.scoutResyncAt = nil, nil, nil
-    if hunt.lastDirection and (hunt.lastAction == "walk" or hunt.lastAction == "chase" or hunt.lastAction == "escape") then
+    if hunt.lastDirection and (hunt.lastAction == "walk" or hunt.lastAction == "chase" or hunt.lastAction == "return from chase"
+        or hunt.lastAction == "escape") then
         releaseActionDelay()
     end
     hunt.pendingDirection = nil
@@ -1357,8 +1358,17 @@ local function onRoomChange()
     local pursuit = hunt.pursuit
     if pursuit and pursuit.departed and pursuit.origin == hunt.room and pursuit.direction == hunt.lastDirection then
         pursuit.destination = id
+        local trail = hunt.chaseReturns
+        local moreMobs = hunt.target ~= nil
+        if trail[#trail] and trail[#trail].room == id then
+            table.remove(trail)
+        elseif moreMobs or #trail > 0 then
+            trail[#trail + 1] = { room = hunt.room, from = id, direction = opposites[pursuit.direction],
+                moreMobs = moreMobs, returning = true }
+        end
     else
         hunt.pursuit = nil
+        if hunt.lastAction ~= "return from chase" then hunt.chaseReturns = {} end
     end
     hunt.room = id
     hunt.lairDoorOpen = nil
@@ -1821,11 +1831,19 @@ local function handleFlee(line)
         end
         return false
     end
-    if not subject or (hunt.target and not matchesTarget(subject)) then return false end
+    if not subject then return false end
 
     direction = shortDirections[direction] or direction
-    if hunt.target and hunt.room and opposites[direction] then
-        hunt.pursuit = { description = hunt.targetDescription, direction = direction, origin = hunt.room }
+    local description = subject:gsub("^%d+%a+ ", "")
+    local roster = hunt.liveCounts[description]
+    -- Only chase targets already seen in this room. Departures by pets and ignored run-ins are excluded.
+    local keyword = monsterKeywords[description] or cemeteryUndead[description]
+    local eligible = (hunt.target and matchesTarget(subject)) or (not hunt.grindTurning and roster and roster > 0
+        and keyword and targetAllowed(classifiedUndead(description, keyword))
+        and not hunt.runInSlots[combatantIdentity(subject)] and not hunt.aggressionBlocked[combatantIdentity(subject)])
+    if not eligible or (not hunt.target and hunt.grindTurning) then return false end
+    if not hunt.grindTurning and hunt.room and opposites[direction] then
+        hunt.pursuit = hunt.pursuit or { description = description, direction = direction, origin = hunt.room }
     end
     hunt.rejectedTargets = {} -- A departure can change the remaining mobs' ordinals.
     refreshTarget()
@@ -2013,6 +2031,7 @@ end
 local function isFoodOrDrink(name)
     name = name:gsub("^half%-eaten%s+", ""):gsub("^partially eaten%s+", "")
         :gsub("^half%-full%s+", "")
+    if name:match("%f[%a]barrels?%s+of%s+water$") then return true end
     if consumableLoot[name] then return true end
     local noun = name:match("([%a'-]+)$")
     if noun == "waterskin" or noun == "canteen" or noun == "potion" then return true end
@@ -2338,9 +2357,10 @@ function hunt.readScout(line)
             and (not view.mobs or view.mobs:match("%.$")) and hunt.destinationAllowed(view.title, entry.destination) then
             if scan.pursuit then
                 entry.exitCount = #hunt.visibleDirections(exits)
-                if scan.pursuit.retried then
+                if scan.pursuit.retried or scan.pursuit.returning then
                     for _, mob in ipairs(roomMobEntries(view.mobs or "") or {}) do
-                        if not mob.pet and not mob.corpse and mob.name == scan.pursuit.description then
+                        if not mob.pet and not mob.corpse and ((scan.pursuit.returning and mob.keyword
+                            and targetAllowed(classifiedUndead(mob.name, mob.keyword))) or mob.name == scan.pursuit.description) then
                             entry.pursuedPresent = true
                             break
                         end
@@ -2577,7 +2597,7 @@ local function observeGroundPickup(line, prompt)
     if confirmed then
         hunt.pickupTried[pending.keyword] = nil
         local packing = hunt.lairPacking()
-        if packing and not pending.interleaved and pending.keyword ~= "coin" and not containerInfo(name)
+        if packing and not pending.interleaved and pending.keyword ~= "coin" and not isFoodOrDrink(name) and not containerInfo(name)
             and #packing.pending < 24 then
             packing.pending[#packing.pending + 1] = { name = name, word = name:match("([a-z][a-z0-9'-]*)$") }
         end
@@ -4063,7 +4083,7 @@ local function onOutput(line)
         if exits and (hunt.inScope or hunt.oakPatrol) then hunt.exits = hunt.visibleDirections(exits) end
         local pursuit = hunt.pursuit
         if hunt.readingRoom and pursuit then
-            if pursuit.destination == hunt.room or pursuit.departed or not hunt.roomClear then
+            if pursuit.destination == hunt.room or pursuit.departed then
                 hunt.pursuit = nil
             end
         end
@@ -4553,6 +4573,7 @@ local function lootNext(now, stripFirst)
     local function pick(keyword, item, word)
         local queued = item or hunt.loot[keyword]
         if not queued then return false end
+        if type(queued) == "string" and isFoodOrDrink(queued) then removeQueuedPickup(keyword); return false end
         if keyword ~= "coin" then
             if hunt.checkLootCapacity(now) then return true end
             if hunt.gearInventoryFull then return false end
@@ -4653,7 +4674,7 @@ local function chaseNext()
     local party = currentParty()
     if (party and party.leader) or seatedGroupmate() then return end
     local pursuit = hunt.pursuit
-    if not pursuit or pursuit.departed or pursuit.origin ~= hunt.room or not hunt.roomClear then return end
+    if not pursuit or pursuit.departed or pursuit.origin ~= hunt.room or hunt.unparsedMobList or hunt.roomObscured then return end
     if hunt.nightScoutPaused then hunt.pursuit = nil; return end
     if hunt.skippedChaseExits[pursuit.direction] then hunt.pursuit = nil; return end
     if hunt.oakPatrol and hunt.oakDirection(pursuit.direction) ~= pursuit.direction then
@@ -4692,6 +4713,41 @@ local function chaseNext()
         end
     end
     hunt.pursuit = nil
+end
+
+function hunt.returnFromChase(now)
+    local trail = hunt.chaseReturns
+    local route = trail[#trail]
+    if not route or not hunt.roomClear or hunt.needsLook or route.from ~= hunt.room then return false end
+    local party = currentParty()
+    if hunt.nightScoutPaused or (party and party.leader) or seatedGroupmate() then return false end
+    local destination = route.room
+    local neighbors = hunt.oakPatrol and hunt.oakNeighbors(hunt.room) or hunt.scoutPatrol.links[hunt.room]
+    local direction = route.direction
+    if neighbors and neighbors[direction] and neighbors[direction] ~= destination then
+        table.remove(trail)
+        return false
+    end
+    local visible = false
+    for _, exit in ipairs(hunt.exits) do if exit == direction then visible = true; break end end
+    if not visible or (hunt.loopExits[hunt.room] or {})[direction] then table.remove(trail); return false end
+    local scan = hunt.scoutScan
+    if not scan or scan.pursuit ~= route then
+        hunt.startScout({ { direction = direction, destination = destination } }, now, nil, route)
+        return true
+    end
+    if not scan.complete then return true end
+    hunt.scoutScan = nil
+    local exit = scan.exits[1]
+    if scan.discard or now > scan.deadline or not exit.exitCount
+        or (route.moreMobs and #trail == 1 and not exit.pursuedPresent) then
+        hunt.chaseReturns = {}
+        return false
+    end
+    if sitting == true or hunt.lyingDown then issue("stand", 2, "stand"); return true end
+    table.remove(trail)
+    move(direction, "return from chase")
+    return true
 end
 
 local function walkNext(occupied)
@@ -5525,11 +5581,13 @@ local function tick()
         if scan.pursuit and hunt.pursuit == scan.pursuit then
             hunt.skippedChaseExits[scan.pursuit.direction] = true
             hunt.pursuit = nil
+        elseif scan.pursuit and scan.pursuit.returning and hunt.chaseReturns[#hunt.chaseReturns] == scan.pursuit then
+            table.remove(hunt.chaseReturns)
         end
         message("Exit scouting reply incomplete. Refreshing the current room.")
         return
     elseif scan and (hunt.nightScoutPaused or hunt.needsLook or hunt.lowHealthRetreat
-        or (scan.pursuit and scan.pursuit ~= hunt.pursuit)
+        or (scan.pursuit and scan.pursuit ~= hunt.pursuit and scan.pursuit ~= hunt.chaseReturns[#hunt.chaseReturns])
         or (not scan.pursuit and (not hunt.scoutEnabled or not hunt.walk))) then
         hunt.scoutScan = nil
         if scan.discard then hunt.needsLook, hunt.lookAfter = true, now end
@@ -5581,6 +5639,7 @@ local function tick()
         hunt.loopExits[hunt.room] = loops
         hunt.pendingDirection = nil
         if hunt.lastAction == "chase" then hunt.pursuit = nil end
+        if hunt.lastAction == "return from chase" then hunt.chaseReturns = {} end
         message("Skipping " .. movement.direction .. ". It led back to the same room.")
     end
     if hunt.lastAction == "escape" and hunt.pendingDirection then rejectCrowdExit() end
@@ -5742,7 +5801,9 @@ local function tick()
     local nameKey = normalized(name)
     local profile = characterProfile(nameKey)
     local grindTurning = hunt.grindTurning
-    local canLoot = not grindTurning and (not withGroup or hunt.roomClear)
+    local pursuing = not grindTurning and hunt.pursuit and hunt.pursuit.origin == hunt.room
+        and not hunt.pursuit.departed and not hunt.nightScoutPaused and not following and not seatedGroupmate()
+    local canLoot = not grindTurning and (not withGroup or hunt.roomClear or pursuing)
     local isDragon = profile.dragonRecovery
     local sitBelow = grindTurning and 0.40 or settings.sitBelow
     local useLayHands = profile.layHands or (grindTurning and cleric)
@@ -5752,7 +5813,7 @@ local function tick()
 
     if not grindTurning and hunt.inScope and not healingUrgently then
         if hunt.prayer or (hunt.psiVigorReply and now < hunt.psiVigorReply) then return end
-        if hunt.target and not hunt.roomClear and not hunt.needsLook then
+        if hunt.target and not hunt.roomClear and not hunt.needsLook and (not pursuing or lowFatigue) then
             if lowFatigue then
                 hunt.recoverFatigue(name, fatigue, canCast, now, true)
                 return
@@ -5793,7 +5854,8 @@ local function tick()
         hunt.crowdEscape, hunt.escapeTried = nil, {}
     end
 
-    if canLoot and lootNext(now) then return end
+    if canLoot and lootNext(now, pursuing) then return end
+    if pursuing and not healingUrgently and chaseNext() then return end
     if not grindTurning and hunt.roomClear
         and hunt.recoverClearRoomFatigue(name, fatigue, fatigueMax, canCast, now) then return end
     if restWithGroup(name, hp, hpMax, fatigue) then return end
@@ -5803,9 +5865,6 @@ local function tick()
         and (hunt.finishEmergencyHealUp or (hunt.healUpEnabled and not hunt.finishedGroupRest))
         and health <= settings.emptyRoomGoal and not hunt.noTreatInjuryHP
     if not grindTurning and not lowFatigue and restoreFatigueStyle(energy, data.weapon_readied) then return end
-    if not grindTurning and not groupHealer and (not isDragon or hunt.target) then
-        if not isDragon and not needsRoomTreat and not hunt.treating and chaseNext() then return end
-    end
 
     if (grindTurning or hunt.target) and cleric and useLayHands and health < sitBelow and not hunt.recovering then
         hunt.recovering = true
@@ -5851,7 +5910,6 @@ local function tick()
 
     if groupHealer then
         if careForGroup(groupmates, nameKey, profile, canCast, now) then return end
-        if not needsRoomTreat and not hunt.treating and chaseNext() then return end
     end
 
     if not grindTurning and treatAfterCombat(name, needsRoomTreat, fatigue) then return end
@@ -5884,7 +5942,7 @@ local function tick()
     end
     if not lowFatigue and hunt.stepWeaponPractice(data) then return end
     if not hunt.target then
-        if not grindTurning and chaseNext() then return end
+        if not grindTurning and hunt.returnFromChase(now) then return end
         if not grindTurning and hunt.roomClear and hunt.tryLairDoor() then return end
         if not grindTurning then walkNext() end
         return
@@ -5988,6 +6046,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.lowHealthRetreat = previous and previous.lowHealthRetreat or nil
     hunt.finishEmergencyHealUp = previous and previous.finishEmergencyHealUp or false
     hunt.pursuit = nil
+    hunt.chaseReturns = previous and previous.room == hunt.room and previous.chaseReturns or {}
     hunt.running, hunt.needsLook = true, true
     hunt.inScope, hunt.readingRoom, hunt.roomClear = false, false, false
     hunt.otherPlayers, hunt.sawOtherPlayer = false, false
@@ -6099,6 +6158,7 @@ function hunt.recoveryState()
         oakPatrol = hunt.oakPatrol,
         scoutPatrol = hunt.scoutPatrol, scoutPassingThrough = hunt.scoutPassingThrough,
         daylightPeriod = hunt.daylightPeriod,
+        chaseReturns = hunt.chaseReturns,
         runIns = hunt.runIns,
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap, fixedGroundLoot = hunt.fixedGroundLoot,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
