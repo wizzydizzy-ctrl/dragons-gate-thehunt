@@ -146,6 +146,7 @@ local settings = {
     scoutReplyTimeout = 4,
     scoutDrainDelay = 0.75,
     scoutRetryDelay = 10,
+    scoutRecentRooms = 6,
     combatReplyTimeout = 10,
     defendRetryDelay = 8,
     snarlingCorpseMemory = 120,
@@ -1260,6 +1261,17 @@ local function onRoomChange()
     hunt.sharedRoom = nil
     local movement = hunt.pendingDirection
     hunt.lastDirection = movement and movement.room == hunt.room and movement.direction or nil
+    hunt.scoutPassingThrough = hunt.lastDirection and movement.scoutPassingThrough or nil
+    local patrol = hunt.scoutPatrol
+    if not hunt.grindTurning and id then
+        if hunt.room and hunt.lastDirection then
+            patrol.links[hunt.room] = patrol.links[hunt.room] or {}
+            patrol.links[hunt.room][hunt.lastDirection] = id
+        end
+        patrol.recent[#patrol.recent + 1] = id
+        if #patrol.recent > settings.scoutRecentRooms then table.remove(patrol.recent, 1) end
+    end
+    hunt.skippedChaseExits = {}
     local area = hunt.oakPatrol
     if area and hunt.room and id and hunt.lastDirection then
         area.links[hunt.room] = area.links[hunt.room] or {}
@@ -2094,7 +2106,7 @@ function hunt.oakReturnDirection(room, choices)
     end
 end
 
-function hunt.oakDirection(preferred)
+function hunt.oakDirection(preferred, avoid)
     local area, room = hunt.oakPatrol, hunt.room
     if not area or not room then return end
     local neighbors = hunt.oakNeighbors(room)
@@ -2106,7 +2118,7 @@ function hunt.oakDirection(preferred)
     local best, bestAge, choices = nil, nil, {}
     for _, direction in ipairs(hunt.exits) do
         local destination = neighbors[direction]
-        if destination and destination ~= room and not loops[direction]
+        if destination and destination ~= room and not loops[direction] and not (avoid and avoid[direction])
             and not (hunt.escapeTried and hunt.escapeTried[direction])
             and now >= (blocked[direction] or 0) then
             if not inside then
@@ -2157,7 +2169,7 @@ function hunt.scoutRoomCount(list, limit, oakRoom)
             living = living + 1
         end
     end
-    if living > limit then return end
+    if living > limit then return nil, nil, true end
     for _, entry in ipairs(entries) do
         if entry.keyword and not entry.pet and not entry.corpse and entry.name ~= "mercenary instructor"
             and targetAllowed(classifiedUndead(entry.name, entry.keyword)) then
@@ -2171,14 +2183,35 @@ function hunt.scoutRoomCount(list, limit, oakRoom)
             end
         end
     end
-    if targets > 0 or living == 0 then return targets, bestPriority end
+    if targets > 0 or living == 0 then return targets, bestPriority, true end
+    return nil, nil, true
+end
+
+function hunt.visibleDirections(text)
+    local exits, seen = {}, {}
+    for word in text:lower():gmatch("%S+") do
+        local direction = word:match("^([a-z]+)%*?[.,]?$")
+        direction = shortDirections[direction] or direction
+        if opposites[direction] and not seen[direction] then
+            exits[#exits + 1], seen[direction] = direction, true
+        end
+    end
+    return exits
+end
+
+function hunt.startScout(choices, now, limit, pursuit)
+    hunt.scoutScan = { exits = choices, index = 1, limit = limit, pursuit = pursuit,
+        deadline = now + settings.scoutReplyTimeout }
+    hunt.sendingScout = true
+    for _, choice in ipairs(choices) do send("look " .. choice.direction) end
+    hunt.sendingScout = nil
 end
 
 function hunt.readScout(line)
     local scan = hunt.scoutScan
     if not scan or scan.complete then return false end
     local title = line:match("^%[([%a][^%]]*)%]$")
-    local exits = line:match("^Obvious paths:") or line:match("^Obvious exits:")
+    local exits = line:match("^Obvious paths:%s*(.*)$") or line:match("^Obvious exits:%s*(.*)$")
     local missing = line == "There is nothing in that direction!" or line:match("^It's too dark to see anything!")
         or line == "You cannot see in that direction." or line == "You can't see in that direction."
     if line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
@@ -2194,10 +2227,19 @@ function hunt.readScout(line)
     local view = scan.view
     if missing or exits then
         if exits and not view then scan.discard = true end
+        local entry = scan.exits[scan.index]
+        entry.occupied = view and view.occupied
         if view and not missing and not view.occupied and not view.incomplete
             and (not view.mobs or view.mobs:match("%.$")) and hunt.huntingRoomAllowed(view.title) then
-            local entry = scan.exits[scan.index]
-            entry.targets, entry.priority = hunt.scoutRoomCount(view.mobs, scan.limit, hunt.isOakRoom(view.title))
+            if scan.pursuit then
+                entry.exitCount = #hunt.visibleDirections(exits)
+            else
+                local targets, priority, complete = hunt.scoutRoomCount(view.mobs, scan.limit, hunt.isOakRoom(view.title))
+                if complete then
+                    entry.exitCount = #hunt.visibleDirections(exits)
+                    entry.targets, entry.priority = targets, priority
+                end
+            end
         end
         scan.view, scan.index = nil, scan.index + 1
         scan.complete = scan.index > #scan.exits
@@ -2232,10 +2274,14 @@ function hunt.scoutDirection(now)
     local scan = hunt.scoutScan
     if scan then
         if not scan.complete then return end
-        local best
+        if scan.pursuit then hunt.scoutScan = nil; return end
+        local best, fallback
         local back = opposites[hunt.lastDirection]
+        local function fallbackPriority(exit)
+            return (exit.back and 2 or 0) + (exit.targets == nil and 1 or 0)
+        end
         for _, option in ipairs(scan.exits) do
-            if option.targets then
+            if option.targets and option.targets > 0 then
                 if not best or option.targets > best.targets or (option.targets == best.targets
                     and (option.priority < best.priority or (option.priority == best.priority
                         and (option.age < best.age or (option.age == best.age
@@ -2243,16 +2289,30 @@ function hunt.scoutDirection(now)
                     best = option
                 end
             end
+            if option.exitCount then
+                if not fallback or fallbackPriority(option) < fallbackPriority(fallback)
+                    or (fallbackPriority(option) == fallbackPriority(fallback) and (option.recent < fallback.recent
+                        or (option.recent == fallback.recent and (option.exitCount > fallback.exitCount
+                            or (option.exitCount == fallback.exitCount and option.age < fallback.age))))) then
+                    fallback = option
+                end
+            end
         end
-        if best and not scan.discard and now <= scan.deadline then return best.direction end
+        if not scan.discard and now <= scan.deadline then
+            for _, option in ipairs(scan.exits) do
+                if option.exitCount then hunt.skippedChaseExits[option.direction] = nil end
+            end
+            if best then return best.direction end
+            if fallback then return fallback.direction, fallback.targets == nil and scan.limit or nil end
+        end
         hunt.scoutScan = nil
         if scan.discard then
             hunt.needsLook, hunt.lookAfter = true, now
-        elseif best then
+        elseif best or fallback then
             hunt.scoutRetryAt = nil
         else
             hunt.scoutRetryAt = now + settings.scoutRetryDelay
-            message("No scouted exit fits the monster limit and player check. Waiting to scout again.")
+            message("No readable, player-free exit in the hunting area. Waiting to scout again.")
         end
         return
     end
@@ -2260,16 +2320,32 @@ function hunt.scoutDirection(now)
 
     local area, room = hunt.oakPatrol, hunt.room
     local neighbors = area and room and hunt.oakNeighbors(room)
+    if not neighbors then
+        neighbors = {}
+        local mapped = room and type(getRoomExits) == "function" and getRoomExits(room)
+        if type(mapped) == "table" then
+            for direction, id in pairs(mapped) do neighbors[shortDirections[direction] or direction] = tonumber(id) end
+        end
+    end
+    local patrol = hunt.scoutPatrol
+    local visited = patrol.links[room] or {}
+    local previousRoom = patrol.recent[#patrol.recent - 1]
+    local back = opposites[hunt.lastDirection]
     local blocked = area and area.blocked[room] or hunt.yardBlockedExits or {}
     local loops = hunt.loopExits[room] or {}
     local choices = {}
     for _, direction in ipairs(hunt.exits) do
-        local destination = neighbors and neighbors[direction]
-        local title = destination and hunt.oakRoomName(destination)
+        local destination = visited[direction] or neighbors[direction]
+        local title = area and destination and hunt.oakRoomName(destination)
         local blockedUntil = blocked[direction]
         if not loops[direction] and blockedUntil ~= true and now >= (blockedUntil or 0)
             and (not destination or destination ~= room) and (normalized(title) == "" or hunt.isOakRoom(title)) then
-            choices[#choices + 1] = { direction = direction, age = (area and area.visits[destination]) or 0 }
+            local recent = 0
+            for index, id in ipairs(patrol.recent) do
+                if id == destination then recent = index end
+            end
+            choices[#choices + 1] = { direction = direction, age = (area and area.visits[destination]) or 0,
+                recent = recent, back = direction == back or (destination ~= nil and destination == previousRoom) }
         end
     end
     if #choices == 0 then
@@ -2282,10 +2358,7 @@ function hunt.scoutDirection(now)
     if not hunt.monLimitEnabled and groupmates and next(groupmates) and not healer and not hunt.canTurn then
         limit = math.min(limit, 3)
     end
-    hunt.scoutScan = { exits = choices, index = 1, limit = limit, deadline = now + settings.scoutReplyTimeout }
-    hunt.sendingScout = true
-    for _, choice in ipairs(choices) do send("look " .. choice.direction) end
-    hunt.sendingScout = nil
+    hunt.startScout(choices, now, limit)
 end
 
 function hunt.nestsLootContainers()
@@ -3108,7 +3181,7 @@ do
             and normalized(hunt.roomTitle):gsub("%.$", "") == "mercenary's guild practice yard"
     end
 
-    function hunt.yardWalkDirection()
+    function hunt.yardWalkDirection(avoid)
         local route = yardRoutes[hunt.room]
         if not route then return end
         local back = opposites[hunt.lastDirection]
@@ -3116,7 +3189,7 @@ do
         for _, direction in ipairs(hunt.exits) do visible[direction] = true end
         local fallback
         for _, direction in ipairs(route) do
-            if visible[direction] and not blocked[direction] then
+            if visible[direction] and not blocked[direction] and not (avoid and avoid[direction]) then
                 if direction ~= back then return direction end
                 fallback = direction
             end
@@ -3653,6 +3726,7 @@ local function onOutput(line)
             for _, name in ipairs(names or {}) do hunt.arrivedPlayers[normalized(name)] = nil end
             if resting or not hunt.sawOtherPlayer then hunt.restingRoomPlayers = resting or {} end
             if hunt.inScope then
+                hunt.currentRoomMobs = hunt.mobList
                 parseMobList(hunt.mobList or "")
                 if not hunt.grindTurning and hunt.snarlingCorpses[hunt.room] then rememberSnarlingCorpses() end
                 hunt.roomClear = hunt.livingMobCount == 0 and not hunt.unparsedMobList and not hunt.needsLook
@@ -3662,18 +3736,7 @@ local function onOutput(line)
                 end
             end
         end
-        if exits and (hunt.inScope or hunt.oakPatrol) then
-            local seen = {}
-            hunt.exits = {}
-            for token in exits:lower():gmatch("%S+") do
-                local direction = token:match("^([a-z]+)%*?[.,]?$")
-                direction = shortDirections[direction] or direction
-                if opposites[direction] and not seen[direction] then
-                    seen[direction] = true
-                    hunt.exits[#hunt.exits + 1] = direction
-                end
-            end
-        end
+        if exits and (hunt.inScope or hunt.oakPatrol) then hunt.exits = hunt.visibleDirections(exits) end
         local pursuit = hunt.pursuit
         if hunt.readingRoom and pursuit then
             if pursuit.destination == hunt.room or pursuit.departed or not hunt.roomClear then
@@ -4199,8 +4262,9 @@ end
 
 local ensureRighteousGlobe
 
-local function move(direction, kind)
-    hunt.pendingDirection, hunt.exits = { direction = direction, room = hunt.room, checkRoom = true }, {}
+local function move(direction, kind, scoutPassingThrough)
+    hunt.pendingDirection, hunt.exits = { direction = direction, room = hunt.room, checkRoom = true,
+        scoutPassingThrough = scoutPassingThrough }, {}
     hunt.roomClear = false
     issue(direction, 2, kind)
 end
@@ -4210,6 +4274,7 @@ local function chaseNext()
     if (party and party.leader) or seatedGroupmate() then return end
     local pursuit = hunt.pursuit
     if not pursuit or pursuit.departed or pursuit.origin ~= hunt.room or not hunt.roomClear then return end
+    if hunt.skippedChaseExits[pursuit.direction] then hunt.pursuit = nil; return end
     if hunt.oakPatrol and hunt.oakDirection(pursuit.direction) ~= pursuit.direction then
         hunt.pursuit = nil
         return
@@ -4222,6 +4287,21 @@ local function chaseNext()
                 return true
             end
             if ensureRighteousGlobe() then return true end
+            local now = getEpoch()
+            local scan = hunt.scoutScan
+            if not scan or scan.pursuit ~= pursuit then
+                hunt.startScout({ { direction = direction } }, now, nil, pursuit)
+                return true
+            end
+            if not scan.complete then return true end
+            hunt.scoutScan = nil
+            local exit = scan.exits[1]
+            if scan.discard or now > scan.deadline or not exit.exitCount then
+                hunt.pursuit = nil
+                hunt.skippedChaseExits[direction] = true
+                if exit.occupied then message("Chase skipped. Another player is " .. direction .. ".") end
+                return
+            end
             pursuit.departed = true
             hunt.needsLook, hunt.lookAfter = true, 0
             move(direction, "chase")
@@ -4232,7 +4312,8 @@ local function chaseNext()
 end
 
 local function walkNext(occupied)
-    if not hunt.walk or (not occupied and not hunt.roomClear and not hunt.walkPastBlocked) or #hunt.exits == 0 then return end
+    if not hunt.walk or (not occupied and not hunt.roomClear and not hunt.walkPastBlocked
+        and not hunt.scoutPassingThrough) or #hunt.exits == 0 then return end
     local party = currentParty()
     if (party and party.leader) or seatedGroupmate() then return end
     local function walk(direction, prepareGlobe)
@@ -4246,21 +4327,21 @@ local function walkNext(occupied)
         if sitting == true or hunt.lyingDown then
             issue("stand", 2, "stand")
         elseif occupied or not ensureRighteousGlobe() then
-            local direction = hunt.scoutDirection(getEpoch())
+            local direction, passingThrough = hunt.scoutDirection(getEpoch())
             if direction then
                 hunt.scoutScan = nil
-                move(direction, "walk")
+                move(direction, "walk", passingThrough)
             end
         end
         return
     end
     if hunt.oakPatrol then
-        local direction = hunt.oakDirection()
+        local direction = hunt.oakDirection(nil, hunt.skippedChaseExits)
         if direction then walk(direction, true) end
         return
     end
     if hunt.inMercenaryYard() and hunt.room and hunt.room >= 10811 and hunt.room <= 10820 then
-        local direction = hunt.yardWalkDirection()
+        local direction = hunt.yardWalkDirection(hunt.skippedChaseExits)
         if direction and not (hunt.loopExits[hunt.room] or {})[direction] then
             walk(direction, false)
         elseif hunt.yardBlockedExits then
@@ -4273,7 +4354,7 @@ local function walkNext(occupied)
     local back, fallback = opposites[hunt.lastDirection], nil
     local loops = hunt.loopExits[hunt.room] or {}
     for _, direction in ipairs(hunt.exits) do
-        if not loops[direction] then
+        if not loops[direction] and not hunt.skippedChaseExits[direction] then
             if direction == back then fallback = direction else choices[#choices + 1] = direction end
         end
     end
@@ -5012,9 +5093,14 @@ local function tick()
     if scan and not scan.complete then
         if now < scan.deadline then return end
         hunt.scoutScan, hunt.scoutResyncAt = nil, now + settings.scoutDrainDelay
+        if scan.pursuit and hunt.pursuit == scan.pursuit then
+            hunt.skippedChaseExits[scan.pursuit.direction] = true
+            hunt.pursuit = nil
+        end
         message("Exit scouting reply incomplete. Refreshing the current room.")
         return
-    elseif scan and (not hunt.scoutEnabled or not hunt.walk or hunt.needsLook or hunt.lowHealthRetreat) then
+    elseif scan and (hunt.needsLook or hunt.lowHealthRetreat or (scan.pursuit and scan.pursuit ~= hunt.pursuit)
+        or (not scan.pursuit and (not hunt.scoutEnabled or not hunt.walk))) then
         hunt.scoutScan = nil
         if scan.discard then hunt.needsLook, hunt.lookAfter = true, now end
     end
@@ -5147,6 +5233,17 @@ local function tick()
     if not withGroup and hunt.diagnosisRoster then hunt.diagnosisRoster, hunt.diagnosisJoinPending = nil, {} end
     local party = currentParty()
     local following = party and party.leader ~= nil
+    if hunt.scoutPassingThrough and (not hunt.walk or not hunt.scoutEnabled) then hunt.scoutPassingThrough = nil end
+    if hunt.scoutPassingThrough and not hunt.lowHealthRetreat and not following
+        and hunt.inScope and not hunt.readingRoom and not hunt.needsLook and not hunt.roomObscured then
+        local targets = hunt.scoutRoomCount(hunt.currentRoomMobs, hunt.scoutPassingThrough, hunt.isOakRoom(hunt.roomTitle))
+        if targets ~= nil then
+            hunt.scoutPassingThrough = nil
+        else
+            walkNext(occupied)
+            return
+        end
+    end
     local overMonsterLimit = not hunt.grindTurning and not following and hunt.monLimitEnabled
         and not occupied and hunt.inScope and not hunt.readingRoom and not hunt.needsLook
         and hunt.livingMobCount > hunt.monLimit
@@ -5438,6 +5535,9 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.notTurnable = {}
     hunt.walk, hunt.lastDirection, hunt.pendingDirection, hunt.roomTitle = false, nil, nil, nil
     hunt.scoutScan, hunt.scoutRetryAt, hunt.scoutResyncAt = nil, nil, nil
+    hunt.scoutPatrol = previous and previous.scoutPatrol or { recent = hunt.room and { hunt.room } or {}, links = {} }
+    hunt.skippedChaseExits = {}
+    hunt.scoutPassingThrough = previous and previous.room == hunt.room and previous.scoutPassingThrough
     hunt.loopExits = previous and previous.confirmedLoopExits or {}
     hunt.yardBlockedExits, hunt.yardCombat, hunt.yardCombatMissed = nil, nil, nil
     hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
@@ -5548,6 +5648,7 @@ function hunt.recoveryState()
         oakContainer = hunt.oakContainer,
         keepOakContainers = hunt.keepOakContainers,
         oakPatrol = hunt.oakPatrol,
+        scoutPatrol = hunt.scoutPatrol, scoutPassingThrough = hunt.scoutPassingThrough,
         runIns = hunt.runIns,
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap, fixedGroundLoot = hunt.fixedGroundLoot,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
@@ -5772,7 +5873,9 @@ local function showStatusBox(grindCommand)
             state, detail = "PAUSED", "Queue clear unconfirmed. Use q c to resync."
         elseif hunt.scoutResyncAt then state, detail = "WAITING", "Refreshing after an incomplete exit scan."
         elseif hunt.scoutScan and not hunt.scoutScan.complete then
-            state, detail = "WAITING", ("Scouting exit %d of %d."):format(hunt.scoutScan.index, #hunt.scoutScan.exits)
+            local pursuit = hunt.scoutScan.pursuit
+            state, detail = "WAITING", pursuit and ("Checking %s before chasing."):format(pursuit.direction)
+                or ("Scouting exit %d of %d."):format(hunt.scoutScan.index, #hunt.scoutScan.exits)
         elseif not hunt.inScope or hunt.readingRoom or hunt.lookDeadline then state, detail = "WAITING", "Reading the room."
         elseif hunt.recovering or hunt.clericVigorActive or hunt.treating then state = "RECOVERING"
         else
