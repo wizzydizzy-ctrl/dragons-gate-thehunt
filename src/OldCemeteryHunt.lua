@@ -47,8 +47,7 @@
 -- Skip rooms with players outside your group. Use show follow to identify existing followers.
 -- On a combat rank error, use tac for a single mob. Otherwise try retreat first.
 -- wset auto follows GMCP weapon readiness. Explicit styles such as bite override auto.
--- With wset spells, use the highest-average eligible prepared attack spell.
--- At Spellcasting 5, Heart Clerics prefer Holy Water against undead in spell mode.
+-- With wset spells, use the highest estimated DPS and break ties by fatigue cost.
 -- Keep Righteous Globe up for Turn Undead and automatic movement when it can be cast.
 -- Save runes with fewer than 10 weaves by switching to another eligible spell.
 -- A readied weapon switches spell mode to kill and prevents Heal and Vigor.
@@ -761,29 +760,33 @@ local function runesAvailable(spell, counts, minimumWeaves)
     return true
 end
 
-local function bestSpells(name, state, level, prepared, counts, isUndead)
-    local eligible, subclass = spellEligibility(name, state, level, prepared)
-    local ranged, touch, holyWater
+function hunt.betterAttackSpell(choice, current)
+    if not current then return true end
+    local difference = choice.dps - current.dps
+    if math.abs(difference) > 1e-9 then return difference > 0 end
+    return choice.cost < current.cost
+end
+
+local function bestSpells(name, state, level, prepared, counts)
+    local eligible = spellEligibility(name, state, level, prepared)
+    local ranged, touch
     for _, item in ipairs(prepared) do
         local slot = validSlot(item.number)
         if slot then
             for _, spell in ipairs(spellsByName[normalized(item.name)] or {}) do
                 if spell.attack and eligible(spell) and runesAvailable(spell, counts) then
                     local delay = spell.name == "light dart" and 7.25 or math.max(spell.delay or 0, 3) + 0.25
-                    local choice = { slot = slot, delay = delay, average = expectedDamage(spell, level), record = spell }
-                    if isUndead and subclass == "cleric/heart" and spell.name == "holy water" then
-                        holyWater = holyWater or choice
-                    end
+                    local choice = { slot = slot, delay = delay, record = spell,
+                        dps = expectedDamage(spell, level) / delay, cost = tonumber(spell.cost) or math.huge }
                     local existing = spell.touch and touch or (not spell.touch and ranged)
-                    if not existing or choice.average > existing.average
-                        or (choice.average == existing.average and choice.delay < existing.delay) then
+                    if hunt.betterAttackSpell(choice, existing) then
                         if spell.touch then touch = choice else ranged = choice end
                     end
                 end
             end
         end
     end
-    return ranged, touch, holyWater
+    return ranged, touch
 end
 
 local function observeCorridors(line)
@@ -5795,11 +5798,9 @@ local function chooseAttackSpell(name)
     local counts, waiting = runeSupply(name, state, now)
     if waiting then return nil, true end
     if not counts then return end
-    local isUndead = hunt.targetDescription and classifiedUndead(hunt.targetDescription, hunt.highlightKeyword)
-    local ranged, touch, holyWater = bestSpells(name, state, level, prepared, counts, isUndead)
-    if holyWater then return holyWater, false end
+    local ranged, touch = bestSpells(name, state, level, prepared, counts)
     local chosen = ranged
-    if touch and (not ranged or touch.average > ranged.average) then
+    if touch and hunt.betterAttackSpell(touch, ranged) then
         local sameRank, pending = sameTacticalRank(controller)
         if sameRank then
             chosen = touch
