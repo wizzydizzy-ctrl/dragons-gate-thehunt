@@ -951,6 +951,7 @@ local function roomOccupied()
             notePlayer(name)
         end
     end
+    for _, name in pairs(hunt.arrivedPlayers or {}) do notePlayer(name) end
     local players = gmcp and gmcp.Room and gmcp.Room.Players
     if type(players) == "table" then
         for _, player in pairs(players) do
@@ -1280,7 +1281,7 @@ local function onRoomChange()
     hunt.finishedGroupRest = false
     hunt.otherPlayers, hunt.sawOtherPlayer = false, false
     hunt.roomPlayers, hunt.playerList, hunt.restingRoomPlayers, hunt.roomHealers = nil, nil, {}, {}
-    hunt.runIns, hunt.runInSlots, hunt.departedPlayers = {}, {}, {}
+    hunt.runIns, hunt.runInSlots, hunt.departedPlayers, hunt.arrivedPlayers = {}, {}, {}, {}
     resetRoomActions()
     local remembered = hunt.snarlingCorpses[id]
     if remembered and getEpoch() < remembered.expires then
@@ -1624,18 +1625,19 @@ local function targetAdvanced(line)
     end
 end
 
-function hunt.groupTacticalDirection()
+function hunt.cachedTacticalDirection()
     local _, controller = characterHud(normalized(hunt.character))
     local tactical = controller and controller.tactical
     if not tactical or tactical.room ~= hunt.room or type(tactical.status) ~= "function" then return end
     local snapshot = tactical:status()
-    if snapshot.stale or snapshot.pending or (snapshot.age and snapshot.age > 5) then return end
+    if snapshot.stale or snapshot.pending or type(snapshot.age) ~= "number" or snapshot.age > 5 then return end
     local offset, count = nil, 0
     for _, rank in ipairs(snapshot.ranks or {}) do
         for _, group in ipairs(rank.groups or {}) do
             if normalized(group.name) == hunt.targetDescription then
-                if offset ~= nil and offset ~= rank.offset then return end
-                offset, count = rank.offset, count + group.count
+                local rankOffset, groupCount = tonumber(rank.offset), tonumber(group.count)
+                if not rankOffset or not groupCount or (offset ~= nil and offset ~= rankOffset) then return end
+                offset, count = rankOffset, count + groupCount
             end
         end
     end
@@ -1704,14 +1706,12 @@ local function handleRankFailure(line)
     local direction = "retreat"
     local party = currentParty()
     local grouped = not hunt.grindTurning and party and (party.leader or next(party.followers))
-    if not sameTarget and grouped and not hunt.hasPet and not hunt.unparsedMobList then
-        -- A same-rank snapshot contradicted by the server needs a fresh report.
-        local known = hunt.groupTacticalDirection()
+    if not sameTarget and (grouped or hunt.livingMobCount == 1) and not hunt.hasPet and not hunt.unparsedMobList then
+        -- A same-rank snapshot contradicted by the server still needs a fresh report.
+        local known = not hunt.grindTurning and hunt.cachedTacticalDirection()
         direction = known and known ~= "here" and known or "tac"
     elseif sameTarget and recovery.tried == "retreat" and not recovery.alternateTried then
         direction = "advance"
-    elseif not sameTarget and hunt.livingMobCount == 1 and not hunt.hasPet and not hunt.unparsedMobList then
-        direction = "tac"
     end
     hunt.rangeCommand = nil
     hunt.rankRecovery = { identity = hunt.targetIdentity, pending = direction,
@@ -3283,11 +3283,17 @@ local function onOutput(line)
         if not player then player, action = line:match("^(" .. characterWord .. "), .-, (just .+)$") end
         if action and action:match("^just went .+%.$") then
             local key = normalized(player)
-            hunt.departedPlayers[key], hunt.restingRoomPlayers[key] = true, nil
-            if hunt.inScope then refreshTarget() end
+            hunt.departedPlayers[key], hunt.restingRoomPlayers[key], hunt.arrivedPlayers[key] = true, nil, nil
+            if hunt.inScope then
+                local listed = hunt.otherPlayers and not hunt.roomPlayers
+                for _, resident in ipairs(hunt.roomPlayers or {}) do
+                    if normalized(resident) == key then listed = true; break end
+                end
+                if listed then refreshTarget() end
+            end
         elseif action and action:match("^just entered .+%.$") then
-            hunt.departedPlayers[normalized(player)] = nil
-            if hunt.inScope then refreshTarget() end
+            local key = normalized(player)
+            hunt.departedPlayers[key], hunt.arrivedPlayers[key] = nil, player
         end
 
         local runner = line:lower():match("^an? (.-) runs in from the .+!$")
@@ -3356,7 +3362,7 @@ local function onOutput(line)
             local names, resting, healers = parseRoomPlayers(hunt.playerList)
             hunt.roomPlayers = names
             hunt.roomHealers = healers or {}
-            for _, name in ipairs(names or {}) do hunt.departedPlayers[normalized(name)] = nil end
+            for _, name in ipairs(names or {}) do hunt.arrivedPlayers[normalized(name)] = nil end
             if resting or not hunt.sawOtherPlayer then hunt.restingRoomPlayers = resting or {} end
             if hunt.inScope then
                 parseMobList(hunt.mobList or "")
@@ -5123,7 +5129,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.roomPlayers, hunt.playerList, hunt.restingRoomPlayers, hunt.roomHealers = nil, nil, {}, {}
     local sameRoom = previous and previous.room == hunt.room
     hunt.runIns = sameRoom and previous.runIns or {}
-    hunt.runInSlots, hunt.departedPlayers = {}, {}
+    hunt.runInSlots, hunt.departedPlayers, hunt.arrivedPlayers = {}, {}, {}
     hunt.recovering, hunt.clericVigorActive, hunt.treating = false, false, false
     hunt.treatingWithGroup, hunt.finishedGroupRest = false, false
     hunt.noTreatInjuryHP = nil
