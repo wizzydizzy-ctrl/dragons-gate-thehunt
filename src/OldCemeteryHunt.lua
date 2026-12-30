@@ -1315,6 +1315,7 @@ local function onRoomTitle(title)
     end
     for _, item in ipairs(hunt.groundContainers) do removeQueuedPickup(item.keyword) end
     hunt.groundContainers, hunt.ignoredContainerKeywords = {}, {}
+    hunt.oakGroundCounts = {}
     hunt.lookDeadline = nil
     hunt.roomReadDeadline = getEpoch() + settings.roomReplyTimeout
     if hunt.roomReadFailed then hunt.roomReadFailed, hunt.roomReadRetried = nil, nil end
@@ -1829,6 +1830,27 @@ local function containerInfo(description)
     if containerKeywords[keyword] or backpack then return name, keyword, state, backpack end
 end
 
+function hunt.nestsLootContainers()
+    return not hunt.grindTurning and normalized(hunt.roomTitle):gsub("%.$", "") == "oak woods"
+end
+
+function hunt.finishOakContainer(work)
+    if work.opened then hunt.oakContainer = { name = work.name } end
+    hunt.containerWork = nil
+    if #hunt.orkContainers > 0 then hunt.needsLook = true end
+end
+
+function hunt.recordOakGroundContainer(name, keyword)
+    hunt.oakGroundCounts[name] = (hunt.oakGroundCounts[name] or 0) + 1
+    local count = 0
+    for _, drop in ipairs(hunt.orkContainers) do
+        if drop.nest and drop.name == name then count = count + 1 end
+    end
+    if count < hunt.oakGroundCounts[name] then
+        hunt.orkContainers[#hunt.orkContainers + 1] = { name = name, keyword = keyword, nest = true }
+    end
+end
+
 local function sendLootCommand(command, action, keyword)
     hunt.sendingLoot = true
     issue(command, 0, action, keyword)
@@ -2059,7 +2081,10 @@ local function observeContainerWork(line, prompt)
         local item = lowered:match("^you pick up (.+)%.$")
         if item then
             local name, _, state = containerInfo(item)
-            if name == expected and state ~= "broken" then nextStage = "inventory" end
+            if name == expected and state ~= "broken" then
+                work.pickedState = state
+                nextStage = "inventory"
+            end
         end
     elseif stage == "inventory" then
         if lowered == "items equipped:" or lowered == "items carried:" then
@@ -2068,7 +2093,19 @@ local function observeContainerWork(line, prompt)
             local item = lowered:match("^(.-)%s+%[[%d%.]+%s+lbs?%]")
             if item then
                 local name, keyword, state, backpack = containerInfo(item)
-                if keyword == work.keyword then
+                if work.nest and keyword then
+                    work.ordinals[keyword] = (work.ordinals[keyword] or 0) + 1
+                    local position = work.ordinals[keyword]
+                    local selector = position == 1 and keyword or position .. " " .. keyword
+                    if not backpack and name == expected and state == work.pickedState then
+                        work.matches, work.selector, work.open = work.matches + 1, selector, state == "open"
+                    end
+                    local previous = work.previous
+                    if not backpack and previous and name == previous.name and state == "open" then
+                        work.previousMatches = work.previousMatches + 1
+                        work.previousSelector = selector
+                    end
+                elseif keyword == work.keyword then
                     work.count = work.count + 1
                     if not backpack and name == expected and (state ~= "broken" or work.recheck) then
                         work.matches = work.matches + 1
@@ -2077,9 +2114,17 @@ local function observeContainerWork(line, prompt)
                 end
             elseif lowered:match("^your inventory totals ") or prompt then
                 if work.matches == 1 then
-                    work.selector = work.position == 1 and work.keyword or work.position .. " " .. work.keyword
-                    if work.recheck then nextStage = work.broken and "discard" or "done"
-                    else nextStage = work.open and "coins" or "open" end
+                    if work.nest then
+                        if work.previousMatches ~= 1 or work.previousSelector == work.selector then
+                            work.previousSelector = nil
+                        end
+                        work.opened = work.open
+                        nextStage = work.open and (hunt.coinsEnabled and "coins" or "nest") or "open"
+                    else
+                        work.selector = work.position == 1 and work.keyword or work.position .. " " .. work.keyword
+                        if work.recheck then nextStage = work.broken and "discard" or "done"
+                        else nextStage = work.open and "coins" or "open" end
+                    end
                 else
                     message("Could not uniquely identify the looted " .. work.keyword .. " in inventory. Leaving it intact.")
                     nextStage = "done"
@@ -2089,15 +2134,28 @@ local function observeContainerWork(line, prompt)
     elseif stage == "open" then
         local item = lowered:match("^you open (.+)%.$")
         if (item and containerInfo(item) == expected) or lowered == "but it's already opened!" then
-            nextStage = "coins"
+            work.opened = true
+            nextStage = work.nest and not hunt.coinsEnabled and "nest" or "coins"
         end
     elseif stage == "coins" then
         local item = lowered:match("^you remove .- coins? from (.+)%.$")
         if item and containerInfo(item) == expected then
             work.coinTakes = work.coinTakes + 1
-            nextStage = work.coinTakes < 6 and "coins" or "done"
+            nextStage = work.coinTakes < 6 and "coins" or (work.nest and "nest" or "done")
         elseif lowered:match('^i don\'t see any "coins?" in there!$') then
-            nextStage = "break"
+            nextStage = work.nest and "nest" or "break"
+        end
+    elseif stage == "nest" then
+        local stored, outer = lowered:match("^you place (.+) within (.+)%.$")
+        if stored and work.previous and containerInfo(stored) == work.previous.name and containerInfo(outer) == expected then
+            nextStage = "done"
+        elseif lowered:match("^you cannot put") or lowered:match("^you can't put")
+            or lowered:find("won't fit", 1, true) or lowered:find("too large", 1, true)
+            or lowered:find("too big", 1, true) or lowered:find("is full", 1, true)
+            or lowered:find("not enough room", 1, true) or lowered:find("into itself", 1, true)
+            or lowered:find("within itself", 1, true) then
+            message("The new container could not hold the previous one. Keeping both.")
+            nextStage = "done"
         end
     elseif stage == "break" then
         local item = lowered:match("^your (.+) just broke!$")
@@ -2127,7 +2185,7 @@ local function observeContainerWork(line, prompt)
     if not nextStage then return end
     work.waiting = nil
     if nextStage == "done" then
-        hunt.containerWork = nil
+        if work.nest then hunt.finishOakContainer(work) else hunt.containerWork = nil end
         if #hunt.orkContainers > 0 or (stage == "discard" and not lowered:match("shatters? on impact!$")) then
             hunt.needsLook = true
         end
@@ -2152,7 +2210,8 @@ local function scanLoot(line)
     end
     line = line:lower()
     local fresh = hunt.freshOrkDrops
-    if fresh and hunt.lastAction == "strip" and line:match("^you strip the .-ork's body%.$") then
+    if fresh and hunt.lastAction == "strip" and (hunt.nestsLootContainers()
+        and line:match("^you strip the .+'s body%.$") or line:match("^you strip the .-ork's body%.$")) then
         fresh.confirmed = true
     end
     local taken = not hunt.grindTurning and line:match("^.+ just picked up (.+)%.$")
@@ -2169,10 +2228,11 @@ local function scanLoot(line)
         if isFoodOrDrink(label) then return end
         local name, keyword, state, backpack = containerInfo(drop)
         if backpack then return end
+        local nest = hunt.nestsLootContainers()
         if hunt.itemsEnabled and name and state ~= "broken"
-            and (hunt.lastKey == "ork" or hunt.lastKey and hunt.lastKey:match(" ork$")) then
+            and (nest or hunt.lastKey == "ork" or hunt.lastKey and hunt.lastKey:match(" ork$")) then
             removeQueuedPickup(keyword)
-            hunt.orkContainers[#hunt.orkContainers + 1] = { name = name, keyword = keyword }
+            hunt.orkContainers[#hunt.orkContainers + 1] = { name = name, keyword = keyword, nest = nest }
             return
         end
         local selector = keyword or lootKeyword(label, true)
@@ -2226,6 +2286,11 @@ local function scanLoot(line)
                     for _, drop in ipairs(hunt.orkContainers) do
                         if drop.keyword == container then trackedContainer = true; break end
                     end
+                    if hunt.nestsLootContainers() and not backpack then
+                        trackedContainer = true
+                        if hunt.itemsEnabled and hunt.readingRoom and state ~= "broken" and state ~= "locked"
+                            and not isFoodOrDrink(label) then hunt.recordOakGroundContainer(name, container) end
+                    end
                     if backpack or state == "broken" or hunt.discardedContainers[name] then
                         hunt.ignoredContainerKeywords[container] = true
                         removeQueuedPickup(container)
@@ -2248,10 +2313,12 @@ local function handleDeath(line)
     local dropped = line == "With a crash, everything it was carrying falls to the ground before you."
     local snarlingDeath = line:match("^The .-wild snarling beast growls softly and collapses with a final whimper, its head lolling%.$")
         or line:match("^The .-wild snarling beast bares its teeth in a contorted snarl before its stubby legs give out with a nasty thud%.$")
+    local orkDeath = line:match("^The .-ork scrabbles at the ground and squeals before becoming still%.$")
     local noviceDeath = hunt.inMercenaryYard() and (
         line:match("^The .-novice mercenary staggers backward, .- before collapsing into the bloodstained sand%.$")
         or line:match("^The .-novice mercenary makes one final, desperate attempt .- crumpling to the ground, training brought to a sudden end%.$"))
-    if not dropped and not noviceDeath and not snarlingDeath and not (line:match("^The .+ falls apart%.$") or line:match("^But the .+ is dead!$")
+    if not dropped and not noviceDeath and not snarlingDeath and not orkDeath
+        and not (line:match("^The .+ falls apart%.$") or line:match("^But the .+ is dead!$")
         or line:match("^The .+ just died%.$")
         or line:match("^The .+ clatters into a pile of lifeless bones%.$")
         or line:match("^The .+ writhes in great agony and is turned to dust!$")
@@ -3324,7 +3391,7 @@ local function stripCorpse()
     else
         hunt.stripTried[corpse] = true
         hunt.confirmedStripLoot = nil
-        if hunt.itemsEnabled and (corpse == "ork" or corpse:match(" ork$")) then
+        if hunt.itemsEnabled and (hunt.nestsLootContainers() or corpse == "ork" or corpse:match(" ork$")) then
             local present = {}
             for _, item in ipairs(hunt.groundContainers) do present[item.keyword] = true end
             hunt.freshOrkDrops = { onGround = present }
@@ -3344,6 +3411,7 @@ local function lootOrkContainer(now, beforeLook)
         if drop and not fresh.onGround[drop.keyword] then
             table.remove(hunt.orkContainers, 1)
             drop.stage, drop.count, drop.matches, drop.coinTakes = "get", 0, 0, 0
+            if drop.nest then drop.previous = hunt.oakContainer end
             drop.groundSelector = drop.keyword
             work, hunt.containerWork = drop, drop
             fresh.checked = true
@@ -3357,12 +3425,13 @@ local function lootOrkContainer(now, beforeLook)
             if item.keyword == drop.keyword then
                 count = count + 1
                 if item.name == drop.name and not item.ignored then
-                    index, matches = count, matches + 1
+                    index, matches = index or count, matches + 1
                 end
             end
         end
-        if matches == 1 then
+        if matches == 1 or (drop.nest and matches > 0) then
             drop.stage, drop.count, drop.matches, drop.coinTakes = "get", 0, 0, 0
+            if drop.nest then drop.previous = hunt.oakContainer end
             drop.groundSelector = index == 1 and drop.keyword or index .. " " .. drop.keyword
             work, hunt.containerWork = drop, drop
         end
@@ -3373,8 +3442,19 @@ local function lootOrkContainer(now, beforeLook)
     local command
     if stage == "get" and hunt.checkLootCapacity(now) then return true end
     if stage == "get" then command = "get " .. work.groundSelector
-    elseif stage == "inventory" then command = "inventory"
+    elseif stage == "inventory" then
+        if work.nest then
+            work.ordinals, work.matches, work.previousMatches = {}, 0, 0
+            work.previousSelector, work.reading = nil, nil
+        end
+        command = "inventory"
     elseif stage == "coins" then command = "get coin from " .. work.selector
+    elseif stage == "nest" then
+        if not work.previousSelector then
+            hunt.finishOakContainer(work)
+            return false
+        end
+        command = "put " .. work.previousSelector .. " in " .. work.selector
     elseif stage == "discard" then
         local data = vitals()
         work.drop = work.drop or data.weapon_readied ~= false
@@ -3393,7 +3473,7 @@ local function bestRoomLoot()
         local misses = hunt.lootMisses[name]
         if value and value.cost > 0 and not hunt.autoDroppedLoot[name] and not (misses and misses.exhausted) then
             local keyword = lootKeyword(name, true)
-            local trackedContainer
+            local trackedContainer = hunt.nestsLootContainers() and containerKeywords[keyword]
             if containerKeywords[keyword] then
                 for _, drop in ipairs(hunt.orkContainers) do
                     if drop.name == name then trackedContainer = true; break end
@@ -3490,6 +3570,7 @@ local function lootNext(now, stripFirst)
 
     if pick("coin") then return true end
     if hunt.itemsEnabled then
+        if hunt.nestsLootContainers() and lootOrkContainer(now) then return true end
         local best = bestRoomLoot()
         if hunt.gearInventoryFull then
             if best and tryLootSwap(now, best) then return true end
@@ -4538,8 +4619,8 @@ local function tick()
         hunt.retryTargetAt, hunt.needsLook = nil, true
     end
     local fresh = hunt.freshOrkDrops
-    if canLoot and hunt.itemsEnabled and hunt.inScope and fresh
-        and (hunt.containerWork or (fresh.confirmed and not fresh.checked and hunt.orkContainers[1]
+    if canLoot and hunt.itemsEnabled and hunt.inScope
+        and (hunt.containerWork or (fresh and fresh.confirmed and not fresh.checked and hunt.orkContainers[1]
             and not fresh.onGround[hunt.orkContainers[1].keyword])) then
         if lootOrkContainer(now, true) then return end
     end
@@ -4715,7 +4796,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         end
     end
 
-    if hunt.character ~= name then hunt.fatigueFallback, hunt.weaponKeyword = nil, nil end
+    if hunt.character ~= name then hunt.fatigueFallback, hunt.weaponKeyword, hunt.oakContainer = nil, nil, nil end
     hunt.character, hunt.room = name, roomId()
     hunt.sharedRoom, hunt.shareAll = nil, false
     hunt.allMobs = anyArea
@@ -4786,6 +4867,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         if hunt.lastAction == "gear replacement" then releaseActionDelay() end
     end, message)
     if previous then
+        hunt.oakContainer = previous.oakContainer
         hunt.gear:restore(previous.gear)
         hunt.walk, hunt.lastDirection = previous.walk, previous.lastDirection
         hunt.shareAll, hunt.namedHealer = previous.shareAll, previous.namedHealer
@@ -4828,6 +4910,7 @@ function hunt.recoveryState()
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
         weaponKeyword = hunt.weaponKeyword, recovering = hunt.recovering, yardPractice = hunt.yardPractice,
         pickupRequest = hunt.pickupRequest, containerWork = hunt.containerWork,
+        oakContainer = hunt.oakContainer,
         gearInventoryFull = hunt.gearInventoryFull, lootSwap = hunt.lootSwap,
         swapTried = hunt.swapTried, swapTarget = hunt.swapTarget, autoDroppedLoot = hunt.autoDroppedLoot,
         strippedCorpses = hunt.strippedCorpses,
