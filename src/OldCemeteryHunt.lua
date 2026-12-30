@@ -159,6 +159,7 @@ local settings = {
     rangeReplyTimeout = 0.75,
     rankCommandTimeout = 3,
     tacticalReplyTimeout = 1.5,
+    chaseInspectTimeout = 2.5,
     groupDiagnosisInterval = 18,
     quietDiagnosisInterval = 40,
     diagnosisFollowUpInterval = 8,
@@ -1187,6 +1188,7 @@ local function setTarget(numbered, keyword, isUndead, description, ordinal)
 end
 
 local function refreshTarget()
+    hunt.chaseInspect = nil
     setTarget(nil)
     hunt.roomClear = false
     hunt.rangeCommand, hunt.rankRecovery, hunt.immobilizedTarget, hunt.pendingTurn = nil, nil, nil, nil
@@ -1230,6 +1232,7 @@ local function resetRoomActions()
     hunt.combatRequest, hunt.retryTargetAt = nil, nil
     hunt.rangeCommand, hunt.rankRecovery, hunt.rangeReply, hunt.attackReply = nil, nil, nil, nil
     hunt.attackReplyMisses = 0
+    hunt.chaseInspect = nil
     hunt.exits, hunt.lootOrder, hunt.strippedItems = {}, {}, {}
     hunt.autoDroppedLoot, hunt.lootSwap, hunt.swapTarget, hunt.swapTried = {}, nil, nil, nil
     hunt.orkContainers, hunt.groundContainers, hunt.containerWork, hunt.discardedContainers = {}, {}, nil, {}
@@ -1318,7 +1321,7 @@ local function onRoomTitle(title)
     end
     if hunt.roomTitle and hunt.roomTitle ~= title then resetRoomActions() end
     hunt.roomTitle = title
-    hunt.scoutScan = nil
+    hunt.chaseInspect, hunt.scoutScan = nil, nil
     if not hunt.grindTurning and hunt.isOakRoom(title) then hunt.keepOakContainers = true end
     if not hunt.grindTurning and hunt.allMobs then
         local area = hunt.oakPatrol
@@ -1437,6 +1440,9 @@ local function parseMobList(list)
     local keywordCounts, corpseCounts = {}, {}
     local skeletonCorpses = {}
     local oakPriority = not hunt.grindTurning and hunt.isOakRoom(hunt.roomTitle)
+    local pursuit = hunt.pursuit
+    local chasing = not hunt.grindTurning and pursuit and pursuit.destination == hunt.room
+    local candidates = chasing and {}
     local bestPriority
     for _, entry in ipairs(entries) do
         local keyword = entry.keyword
@@ -1474,9 +1480,7 @@ local function parseMobList(list)
             else
                 hunt.liveCounts[name] = (hunt.liveCounts[name] or 0) + 1
                 local isUndead = classifiedUndead(name, keyword)
-                local pursuit = hunt.pursuit
-                local preferred = pursuit and pursuit.destination and pursuit.destination == hunt.room
-                    and pursuit.description == name and hunt.targetDescription ~= name
+                local preferred = chasing and pursuit.description == name and hunt.targetDescription ~= name
                 local priority = oakPriority and oakTargetPriority(keyword) or 1
                 local retryAt = hunt.rejectedTargets[numbered]
                 local identity = ordinal .. " " .. name
@@ -1488,10 +1492,17 @@ local function parseMobList(list)
                     hunt.walkPastBlocked = true
                 elseif retryAt and retryAt > now then
                     hunt.retryTargetAt = math.min(retryAt, hunt.retryTargetAt or retryAt)
-                elseif not hunt.target or not bestPriority or priority < bestPriority or (preferred and priority == bestPriority) then
-                    bestPriority = priority
-                    hunt.rejectedTargets[numbered] = nil
-                    setTarget(numbered, keyword, cemeteryUndead[name] ~= nil or (hunt.grindTurning and isUndead), name, ordinal)
+                else
+                    local canTurnTarget = cemeteryUndead[name] ~= nil or (hunt.grindTurning and isUndead)
+                    if candidates then
+                        candidates[#candidates + 1] = { selector = numbered, keyword = keyword, name = name, ordinal = ordinal,
+                            undead = canTurnTarget, priority = priority, pursued = pursuit.description == name }
+                    end
+                    if not hunt.target or not bestPriority or priority < bestPriority or (preferred and priority == bestPriority) then
+                        bestPriority = priority
+                        hunt.rejectedTargets[numbered] = nil
+                        setTarget(numbered, keyword, canTurnTarget, name, ordinal)
+                    end
                 end
             end
         end
@@ -1501,7 +1512,86 @@ local function parseMobList(list)
             if count > (corpseCounts[description] or 0) then hunt.strippedCorpses[description] = corpseCounts[description] end
         end
     end
+    if candidates and #candidates > 1 then
+        hunt.chaseInspect = { candidates = candidates, index = 1 }
+    end
     if hunt.grindTurning then hunt.skeletonCorpses = skeletonCorpses end
+end
+
+local chaseHealth = {
+    ["in perfect health"] = 1, ["in good shape"] = 2, hurt = 3,
+    ["pretty mangled"] = 4, ["near death"] = 5,
+}
+
+function hunt.observeChaseInspect(line, prompt)
+    local scan = hunt.chaseInspect
+    if not scan or not scan.deadline then return false end
+    local candidate = scan.candidates[scan.index]
+    if line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
+        hunt.chaseInspect = nil
+        refreshTarget()
+        return true
+    end
+    if line == "I don't see what you are referring to." or line:match('^I see no ".+" in the room!$') then
+        -- A missing mob can change the selectors of the other mobs with that keyword.
+        scan.stale = true
+    else
+        local subject, state = line:lower():match("^(%a+) appears? to be (.-)[.!]$")
+        local condition = (subject == "he" or subject == "she" or subject == "it" or subject == "they") and state
+        if condition and chaseHealth[condition] then
+            candidate.health = chaseHealth[condition]
+            scan.read = true
+        elseif line:match("^Fighting [a-z]+ alone ") then
+            scan.read = true
+        end
+    end
+    if prompt then
+        if scan.read or scan.stale then
+            scan.index, scan.deadline, scan.read = scan.index + 1, nil, nil
+        end
+        return true
+    end
+    return scan.stale or line:match("^%a+ appears? to be ") ~= nil
+end
+
+function hunt.stepChaseInspect(now)
+    local scan = hunt.chaseInspect
+    if not scan then return false end
+    if scan.deadline then
+        if now < scan.deadline then return true end
+        -- A missing terminator makes it unsafe to assign late replies to the next mob.
+        hunt.chaseInspect = nil
+        if scan.stale then refreshTarget(); return true end
+        return false
+    end
+    if scan.stale then
+        hunt.pursuit = nil
+        refreshTarget()
+        return true
+    end
+    local candidate = scan.candidates[scan.index]
+    if candidate then
+        local position = candidate.selector:match("^(%d+)%a+ ")
+        local selector = position and (position .. " " .. candidate.keyword) or candidate.selector
+        scan.deadline = now + settings.chaseInspectTimeout
+        issue("look at " .. selector, settings.actionReplyDelay, "chase inspect")
+        return true
+    end
+    local best
+    for _, option in ipairs(scan.candidates) do
+        local health = option.health or 0
+        local bestHealth = best and (best.health or 0) or -1
+        if health > bestHealth or (health == bestHealth and (option.pursued and not best.pursued
+            or (option.pursued == best.pursued and option.priority < best.priority))) then
+            best = option
+        end
+    end
+    hunt.chaseInspect = nil
+    if best then
+        hunt.rangeCommand, hunt.rankRecovery = nil, nil
+        setTarget(best.selector, best.keyword, best.undead, best.name, best.ordinal)
+    end
+    return false
 end
 
 function hunt.observeCorpseStrip(line)
@@ -1622,6 +1712,12 @@ local function handleFlee(line)
         refreshTarget()
         return false
     end
+    if leaving and hunt.chaseInspect then
+        hunt.pursuit = nil
+        releaseRankDelay()
+        refreshTarget()
+        return true
+    end
     if wandered then
         if hunt.target and matchesTarget(wandered) then
             hunt.rejectedTargets, hunt.pursuit = {}, nil
@@ -1735,16 +1831,20 @@ local function handleRankFailure(line)
     local direction = "retreat"
     local party = currentParty()
     local grouped = not hunt.grindTurning and party and (party.leader or next(party.followers))
-    if not sameTarget and (grouped or hunt.livingMobCount == 1) and not hunt.hasPet and not hunt.unparsedMobList then
-        -- A same-rank snapshot contradicted by the server still needs a fresh report.
-        local known = not hunt.grindTurning and hunt.cachedTacticalDirection()
-        direction = known and known ~= "here" and known or "tac"
+    local known
+    if not sameTarget and not hunt.hasPet and not hunt.unparsedMobList then
+        known = not hunt.grindTurning and hunt.cachedTacticalDirection()
+        if known == "advance" or known == "retreat" then
+            direction = known
+        elseif grouped or hunt.livingMobCount == 1 then
+            direction = "tac"
+        end
     elseif sameTarget and recovery.tried == "retreat" and not recovery.alternateTried then
         direction = "advance"
     end
     hunt.rangeCommand = nil
     hunt.rankRecovery = { identity = hunt.targetIdentity, pending = direction,
-        tacticalFirst = sameTarget and recovery.tacticalFirst or nil,
+        tacticalFirst = sameTarget and recovery.tacticalFirst or (known == direction and direction or nil),
         alternateTried = sameTarget and (recovery.alternateTried or recovery.tried == "advance") or nil }
     releaseRankDelay()
     return true
@@ -3514,6 +3614,7 @@ local function onOutput(line)
 
     local exits = line:match("^Obvious paths:%s*(.*)$") or line:match("^Obvious exits:%s*(.*)$")
     local prompt = line == ">" or line:match("^%[%d+%] %d+/%d+ hp, %d+/%d+ ftg >$")
+    if hunt.observeChaseInspect(line, prompt) then return end
     if not hunt.grindTurning then
         if wasAtReserve and hunt.lootInventoryCount and hunt.lootInventoryCount < 24 then
             local dropped = line:match("^You drop (.+)%.$")
@@ -3575,9 +3676,7 @@ local function onOutput(line)
         end
         local pursuit = hunt.pursuit
         if hunt.readingRoom and pursuit then
-            if pursuit.destination then
-                if hunt.targetDescription ~= pursuit.description then hunt.pursuit = nil end
-            elseif pursuit.departed or not hunt.roomClear then
+            if pursuit.destination == hunt.room or pursuit.departed or not hunt.roomClear then
                 hunt.pursuit = nil
             end
         end
@@ -3723,7 +3822,8 @@ local function onOutput(line)
         sitting, standing, hunt.lyingDown = false, true, false
         releaseActionDelay()
     elseif line:match("^Whoa!%s+You attempt to step back and almost trip!$") and hunt.rangeReply then
-        hunt.rangeReply, hunt.rankRecovery = nil, nil
+        hunt.rangeReply, hunt.yardCombat = nil, nil
+        hunt.rankRecovery = hunt.targetIdentity and { identity = hunt.targetIdentity, pending = "tac" } or nil
         releaseRankDelay()
     elseif line == "You stumble and fall down!" or line == "You trip while attempting to step back!" then
         standing, sitting, hunt.lyingDown, hunt.knockedDown = false, false, true, true
@@ -5203,6 +5303,7 @@ local function tick()
     end
 
     if hunt.needsLook then return end
+    if hunt.stepChaseInspect(now) then return end
     if grindTurning and grindLootNext(now) then return end
     local canEngage = not grindTurning or hunt.grindAttackEnabled or needsTurn(fatigue)
     local recovery = hunt.rankRecovery
