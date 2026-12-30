@@ -35,7 +35,7 @@
 -- TheHunt recovers below 20 fatigue in a clear room or below 5 during combat.
 -- Dragons only cast Dragon Vigor below 50% fatigue, including in empty rooms.
 -- After looting a clear room, Dragons treat to 80% HP before casting Vigor.
--- Below 33% HP, sit and use Lay Hands until over 80% HP.
+-- Heart Clerics sit and use Lay Hands at 50 HP or less and resume above 80%.
 -- Monitanian Fighters fight first, then sit and treat in a clear room until over 90% HP.
 -- Strip corpses and collect ground loot before combat, recovery or movement.
 -- In group mode, Heart Clerics check groupmates every 8 seconds in combat and when the room clears.
@@ -4212,6 +4212,10 @@ local function onOutput(line)
             or line == "Target must be sitting or lying upon the ground to be healed."
             or line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
             hunt.treatReply = nil
+            if treatment.kind == "lay hands" and line == "Target must be sitting or lying upon the ground to be healed." then
+                sitting, standing, hunt.lyingDown = false, true, false
+                releaseActionDelay()
+            end
         elseif delay then
             treatment.deadline = math.max(treatment.deadline, now + delay + settings.recoveryReplyTimeout)
         end
@@ -5610,6 +5614,31 @@ function hunt.healUpAction(name, fatigue)
     end
 end
 
+function hunt.startHeartRecovery()
+    hunt.heartRecovery, hunt.recovering = true, true
+    hunt.lowHealthRetreat, hunt.pursuit, hunt.crowdEscape = nil, nil, nil
+    hunt.rankRecovery, hunt.rangeCommand = nil, nil
+    hunt.treating, hunt.treatingWithGroup = false, false
+    message(("Low HP. Sitting and using Lay Hands here until over %g%% HP."):format(settings.resumeAt * 100))
+end
+
+function hunt.recoverHeartInPlace(name, health)
+    if health <= settings.resumeAt then
+        if sitting == true then
+            issue("lay hands on " .. name, 5.5, "lay hands")
+        else
+            issue("sit", 2, "sit")
+        end
+        return true
+    end
+    if standing ~= true or sitting == true then
+        issue("stand", 2, "stand")
+        return true
+    end
+    hunt.heartRecovery, hunt.recovering = nil, false
+    return false
+end
+
 local function treatAfterCombat(name, needsTreatment, fatigue)
     if not hunt.roomClear or not needsTreatment then
         if hunt.treating then
@@ -5924,7 +5953,13 @@ local function tick()
     local health = hp / hpMax
     local healingInterrupted = hunt.treating and hunt.target and not hunt.readingRoom and not hunt.needsLook
         and health <= settings.fightWhileRecoveringAbove
-    if not hunt.grindTurning and hunt.inScope and not hunt.lowHealthRetreat
+    if not hunt.grindTurning and not hunt.heartRecovery and (hunt.inScope or hunt.lowHealthRetreat)
+        and (hp <= settings.retreatAtHP or healingInterrupted
+            or (hunt.lowHealthRetreat and not hunt.lowHealthRetreat.monLimit)) then
+        local _, class, _, path = characterProfile(normalized(name))
+        if class == "cleric" and path == "cleric/heart" then hunt.startHeartRecovery() end
+    end
+    if not hunt.grindTurning and hunt.inScope and not hunt.lowHealthRetreat and not hunt.heartRecovery
         and (hp <= settings.retreatAtHP or healingInterrupted) then
         hunt.lowHealthRetreat = { routes = {} }
         hunt.pursuit, hunt.recovering = nil, false
@@ -5940,7 +5975,7 @@ local function tick()
         hunt.needsLook, hunt.lookAfter = true, now
     end
     local scan = hunt.scoutScan
-    if scan and hunt.nightScoutPaused then scan.discard = true end
+    if scan and (hunt.nightScoutPaused or hunt.heartRecovery) then scan.discard = true end
     if scan and not scan.complete then
         if now < scan.deadline then return end
         hunt.scoutScan, hunt.scoutResyncAt = nil, now + settings.scoutDrainDelay
@@ -5952,7 +5987,7 @@ local function tick()
         end
         message("Exit scouting reply incomplete. Refreshing the current room.")
         return
-    elseif scan and (hunt.nightScoutPaused or hunt.needsLook or hunt.lowHealthRetreat
+    elseif scan and (hunt.nightScoutPaused or hunt.needsLook or hunt.lowHealthRetreat or hunt.heartRecovery
         or (scan.pursuit and scan.pursuit ~= hunt.pursuit and scan.pursuit ~= hunt.chaseReturns[#hunt.chaseReturns])
         or (not scan.pursuit and (not hunt.scoutEnabled or not hunt.walk))) then
         hunt.scoutScan = nil
@@ -5983,6 +6018,7 @@ local function tick()
         end
         return
     end
+    if hunt.heartRecovery and hunt.recoverHeartInPlace(name, health) then return end
     local yardPending = hunt.weaponPractice and hunt.weaponPractice.pending
     if yardPending then
         if now >= yardPending.deadline then hunt.stop("Weapon practice timed out waiting for " .. yardPending.kind .. ".") end
@@ -6417,6 +6453,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.defendRequests, hunt.defendAfter, hunt.defendReply = {}, {}, nil
     hunt.crowdEscape, hunt.escapeTried = nil, {}
     hunt.lowHealthRetreat = previous and previous.lowHealthRetreat or nil
+    hunt.heartRecovery = previous and previous.heartRecovery or nil
     hunt.finishEmergencyHealUp = previous and previous.finishEmergencyHealUp or false
     hunt.pursuit = nil
     hunt.chaseReturns = previous and previous.room == hunt.room and previous.chaseReturns or {}
@@ -6519,6 +6556,7 @@ function hunt.recoveryState()
         walk = hunt.walk, lastDirection = hunt.lastDirection, shareAll = hunt.shareAll,
         confirmedLoopExits = hunt.loopExits,
         lowHealthRetreat = hunt.lowHealthRetreat,
+        heartRecovery = hunt.heartRecovery,
         finishEmergencyHealUp = hunt.finishEmergencyHealUp,
         sharedRoom = hunt.sharedRoom, namedHealer = hunt.namedHealer, party = hunt.party,
         righteousGlobe = hunt.righteousGlobe, fatigueFallback = hunt.fatigueFallback,
@@ -6754,6 +6792,8 @@ local function showStatusBox(grindCommand)
         if hunt.lowHealthRetreat then
             state, detail = "RECOVERING", (hunt.lowHealthRetreat.monLimit and "Monster limit. " or "Low HP. ")
                 .. "Finding a clear room and healing above 85%."
+        elseif hunt.heartRecovery then
+            state, detail = "RECOVERING", "Lay Hands here until over 80% HP."
         elseif hunt.crowdEscape then state, detail = "WAITING", "Too many mobs without a group healer."
         elseif hunt.knockedDown then state, detail = "RECOVERING", "Standing after a fall."
         elseif hunt.treatingWithGroup then state, detail = "RECOVERING", "Resting with the group."
@@ -6965,6 +7005,7 @@ function hunt.command(action, commandName)
         elseif hunt.lowHealthRetreat then
             status = (hunt.lowHealthRetreat.monLimit and "Monster limit retreat. " or "Low-HP retreat. ")
                 .. "Finding a clear room and recovering above 85%."
+        elseif hunt.heartRecovery then status = "Using Lay Hands here until over 80% HP."
         elseif hunt.crowdEscape then status = "Too many living mobs without a group healer. Waiting to leave."
         elseif hunt.treatingWithGroup then status = "Taking a recovery break with the group."
         elseif roomOccupied() then
