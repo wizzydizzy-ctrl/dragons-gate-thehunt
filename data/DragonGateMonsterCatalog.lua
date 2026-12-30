@@ -10,6 +10,7 @@ return {
     ["mercenary instructor"] = "instructor",
     ork = "ork",
     eagle = "eagle",
+    rogue = "rogue",
     skeleton = "skeleton",
     zombie = "zombie",
     ghoul = "ghoul",
