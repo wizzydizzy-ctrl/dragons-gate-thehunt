@@ -2596,7 +2596,11 @@ function hunt.reconcileLairInventory(work)
         end
         packing.pending[#packing.pending + 1] = prior or row
     end
-    for _, name in ipairs(work.openBags) do seen[name] = (seen[name] or 0) + 1 end
+    -- A full container that could not be nested is still carried. Do not cycle
+    -- back to it while looking for the next spare.
+    for _, name in ipairs(work.openBags) do
+        if not (packing.retired and packing.retired[name]) then seen[name] = (seen[name] or 0) + 1 end
+    end
     if not packing.active or seen[packing.active] ~= 1 then
         packing.active, packing.full, packing.itemCount = nil, nil, nil
         for _, name in ipairs(work.openBags) do
@@ -2607,6 +2611,13 @@ function hunt.reconcileLairInventory(work)
         packing.spare = nil
         for _, name in ipairs(work.openBags) do
             if name ~= packing.active and seen[name] == 1 then packing.spare = name; break end
+        end
+    end
+    packing.extraBags = nil
+    for name, count in pairs(seen) do
+        if count == 1 and name ~= packing.active and name ~= packing.spare then
+            packing.extraBags = true
+            break
         end
     end
 end
@@ -2732,6 +2743,7 @@ function hunt.lightenLairInventory(packing)
             for _, target in ipairs(bags) do
                 if target ~= source and type(target.count) == "number" and target.count < 5
                     and not (target.name == packing.active and packing.full)
+                    and not (packing.retired and packing.retired[target.name])
                     and not rejected[target.name]
                     and (not fullest or source.count > fullest.count
                         or (source.count == fullest.count and target.count < roomiest.count)) then
@@ -2753,6 +2765,7 @@ function hunt.finishOakContainer(work)
         packing.inventory = nil
         packing.pressureChecked = nil
         if packing.bagCounts then packing.bagCounts[work.name] = nil end
+        if packing.retired then packing.retired[work.name] = nil end
         if not packing.active then packing.active, packing.full, packing.itemCount = work.name, nil, nil
         elseif packing.active ~= work.name and not packing.spare then packing.spare = work.name end
         if work.fromStrip and work.name ~= packing.active and work.name ~= packing.spare then packing.extraBags = true end
@@ -3312,8 +3325,9 @@ local function observeContainerWork(line, prompt)
             elseif stage == "pack item" then
                 if full and not stored then
                     hunt.lairLoot.full = true
-                    work.packItem.attempts = (work.packItem.attempts or 0) + 1
-                    work.keepPackItem = work.packItem.attempts < 2
+                    -- Wait without sending if no spare exists. A later pickup
+                    -- can provide a destination even after several refusals.
+                    work.keepPackItem = true
                 elseif stored then
                     -- Reconcile an unexpected result before selecting any other item.
                     hunt.lairLoot.scanned, hunt.lairLoot.inventory = nil, nil
@@ -3368,6 +3382,10 @@ local function observeContainerWork(line, prompt)
                 packing.rejectedNests[source] = packing.rejectedNests[source] or {}
                 packing.rejectedNests[source][work.name] = true
             else
+                if not work.nested then
+                    packing.retired = packing.retired or {}
+                    packing.retired[work.previous.name] = true
+                end
                 packing.active, packing.spare, packing.full, packing.itemCount = work.name, nil, nil, nil
                 packing.inventory = nil
                 packing.pressureChecked = nil
@@ -6770,7 +6788,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     if hunt.lairLoot then
         hunt.lairLoot.scanned, hunt.lairLoot.inventory, hunt.lairLoot.itemCount, hunt.lairLoot.full = nil, nil, nil, nil
         hunt.lairLoot.bagCounts, hunt.lairLoot.rejectedNests, hunt.lairLoot.pressureChecked = nil, nil, nil
-        hunt.lairLoot.rejectedClosed = nil
+        hunt.lairLoot.rejectedClosed, hunt.lairLoot.retired = nil, nil
     end
     if hunt.character ~= name then hunt.dragonVigorUntil, hunt.dragonDartUntil = nil, nil end
     local class, race = characterIdentity(normalized(name), characterHud(normalized(name)))
@@ -7490,7 +7508,7 @@ local ok, err = pcall(function()
             if hunt.lairLoot then
                 hunt.lairLoot.scanned, hunt.lairLoot.inventory, hunt.lairLoot.itemCount, hunt.lairLoot.full = nil, nil, nil, nil
                 hunt.lairLoot.bagCounts, hunt.lairLoot.rejectedNests, hunt.lairLoot.pressureChecked = nil, nil, nil
-                hunt.lairLoot.rejectedClosed = nil
+                hunt.lairLoot.rejectedClosed, hunt.lairLoot.retired = nil, nil
             end
             local work = hunt.containerWork
             if work and (work.stowDagger or work.stowLocked or work.packItem or work.lairRotate or work.lairProbe or work.lairAdopt
