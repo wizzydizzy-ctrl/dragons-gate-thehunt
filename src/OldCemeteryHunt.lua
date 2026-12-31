@@ -3253,7 +3253,8 @@ local function observeContainerWork(line, prompt)
         if (work.daggerInterleaved and prompt) or hunt.countLairBagItem(work, lowered) then nextStage = "done" end
     elseif stage == "nest" or stage == "stow dagger" or stage == "pack item" or stage == "stow locked" then
         local stored, outer = lowered:match("^you place (.+) within (.+)%.$")
-        local full = lowered:find("won't fit", 1, true) or lowered:find("too large", 1, true)
+        local full = lowered:find("too heavy to put in", 1, true)
+            or lowered:find("won't fit", 1, true) or lowered:find("too large", 1, true)
             or lowered:find("too big", 1, true) or lowered:find("is full", 1, true)
             or lowered:find("not enough room", 1, true) or lowered == "sorry, but that cannot hold anything else."
         local storageClosed = stage == "stow locked" and lowered:match("^it's closed[.!]$")
