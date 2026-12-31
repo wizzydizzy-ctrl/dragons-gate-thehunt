@@ -542,12 +542,17 @@ end
 
 local function syncWset()
     if not hunt.wsetMode then return end
+    if packaged and packaged.name == "TheHunt" then
+        local turning = DGCombatPackages.entries.GrindTurning
+        if turning and turning.isRunning() then return end
+    end
     local data = vitals()
     local style = effectiveStyle(hunt.wsetMode, data.weapon_readied)
     claws, bite, weapon = style == "claws", style == "bite", style == "weapon"
     missile, brawl, ma, spells = style == "missile", style == "brawl", style == "ma", style == "spells"
     weaponType = weapon and hunt.wsetWeaponType or nil
 end
+hunt.syncWset = syncWset
 
 local function wsetStatus()
     local data = vitals()
@@ -594,6 +599,15 @@ local function characterIdentity(name, state)
     local status = gmcp and gmcp.Char and gmcp.Char.Status or {}
     local displayed = state and state.character
     return combatProfiles.identity(status, displayed, dragonPaths[name])
+end
+
+function hunt.settingsIdentity()
+    local _, name = vitals()
+    local key = normalized(name)
+    local class, race, subclass = characterIdentity(key, characterHud(key))
+    if race == "dragon" and subclass ~= "" then dragonPaths[key] = subclass end
+    local _, path = combatProfiles.forIdentity(class, race, subclass)
+    return class, race, path
 end
 
 function hunt.dragonHuntStage()
@@ -660,6 +674,7 @@ local function observeCharacter(line)
         hunt.faithReport.favors = favors
     elseif normalized(line):find("you are " .. name .. " ", 1, true) == 1 then
         dragonPaths[name] = combatProfiles.dragonPath(line) or dragonPaths[name]
+        if packaged and packaged.name == "TheHunt" then packaged.loadSettings() end
     end
 end
 
@@ -4914,6 +4929,10 @@ function hunt.stop(reason)
     hunt.sharedRoom, hunt.shareAll = nil, false
     if hunt.timer then killTimer(hunt.timer) end
     hunt.timer = nil
+    if packaged and packaged.name == "TheHunt" then
+        hunt.practiceStyle = nil
+        syncWset()
+    end
     for _, name in ipairs(hunt.paused) do enableTrigger(name) end
     hunt.paused = {}
     setTarget(nil)
@@ -6688,7 +6707,10 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         message("Wait for your character name to arrive over GMCP, then try again.")
         return
     end
-    if packaged and not hunt.running then packaged.loadSettings() end
+    if previous and previous.dragonPath then dragonPaths[normalized(name)] = previous.dragonPath end
+    if packaged and not hunt.running and not packaged.loadSettings() and packaged.name == "TheHunt" then
+        return message("Wait for the character's race and class to load before starting TheHunt.")
+    end
     hunt.canTurn = currentClass(name) == "cleric"
     if grindTurning and not hunt.canTurn then
         message("GrindTurning requires the Cleric class.", "GrindTurning")
@@ -6725,7 +6747,6 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         hunt.lairLoot.rejectedClosed = nil
     end
     if hunt.character ~= name then hunt.dragonVigorUntil, hunt.dragonDartUntil = nil, nil end
-    if previous and previous.dragonPath then dragonPaths[normalized(name)] = previous.dragonPath end
     local class, race = characterIdentity(normalized(name), characterHud(normalized(name)))
     hunt.personalLight = previous and previous.personalLight or (hunt.character == name and hunt.personalLight) or {}
     hunt.personalShield = previous and previous.personalShield or (hunt.character == name and hunt.personalShield) or nil
@@ -6847,6 +6868,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         local mode = hunt.grindAttackEnabled and "Turn undead, then attack with wset." or "Attacking off."
         message("GrindTurning started. " .. mode .. " Type grindturning stop to stop.")
     else
+        syncWset()
         message(huntAreaStatus() .. (hunt.walk and " Random walking on." or " Random walking off.")
             .. " Type thehunt stop to stop.")
     end
@@ -7411,6 +7433,7 @@ local ok, err = pcall(function()
     end)
     addEvent("gmcp.Char.Status", function()
         local _, name = vitals()
+        if packaged and packaged.name == "TheHunt" then packaged.loadSettings() end
         if hunt.righteousGlobe and hunt.righteousGlobe.character ~= normalized(name) then
             hunt.righteousGlobe = nil
         end
@@ -7543,6 +7566,9 @@ local ok, err = pcall(function()
         hunt.dragonVigorUntil, hunt.dragonDartUntil = nil, nil
         hunt.party = { followers = {} }
         hunt.stop("Disconnected.")
+        if packaged and packaged.name == "TheHunt" then
+            for name in pairs(dragonPaths) do dragonPaths[name] = nil end
+        end
     end)
 
     if not permanentAlias then

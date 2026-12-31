@@ -25,6 +25,8 @@ After the script name, use a unique prefix of at least three letters or a singul
 
 Type `thehunt` to start or stop. Use `thehunt status` to check the session. Explicit `start` and `stop` commands also work.
 
+TheHunt saves the style you select with `wset` or `thehunt wset` and restores it at login for the current race, class, and subclass or dragon stage. Temporary weapon rotation and equipment fallbacks leave the saved choice alone. Use `thehunt wset status` to see the saved choice and the current attack style. If you have a Mudlet login trigger that sets `wset` to a fixed style, remove that command so the saved choice can carry over.
+
 ```text
 thehunt
 thehunt start

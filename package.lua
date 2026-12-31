@@ -111,15 +111,35 @@ local function loadSettings()
     local status = gmcp and gmcp.Char and gmcp.Char.Status or {}
     local class, race, path = profiles.identity(status)
     local _, effective = profiles.forIdentity(class, race, path)
+    local previousKey = table.concat({race, class, effective}, ":")
+    if name == "TheHunt" then
+        if type(status.name) ~= "string" or status.name == "" then return false end
+        class, race, effective = engine.settingsIdentity()
+        if race == "" or (class == "" and race ~= "dragon") then return false end
+    end
     local key = table.concat({race, class, effective}, ":")
-    if settingsKey == key then return end
+    if settingsKey == key then return true end
+    local switchingProfile = settingsKey ~= nil
     settingsKey = key
-    local saved = type(settings[key]) == "table" and settings[key] or {}
+    local saved = settings[key]
+    if name == "TheHunt" and type(saved) ~= "table" then
+        saved = settings[previousKey]
+        if type(saved) ~= "table" and race == "dragon" and effective ~= "" then
+            -- Older versions saved a dragon before the live stage was known.
+            saved = settings[table.concat({race, class, ""}, ":")]
+        end
+    end
+    if type(saved) ~= "table" then saved = {} end
     for field, expectedType in pairs(savedFields) do
         if type(saved[field]) == expectedType then engine[field] = saved[field] else engine[field] = defaults[field] end
     end
     engine.lootEnabled = engine.coinsEnabled or engine.itemsEnabled
     if saved.stripEnabled == nil then engine.stripEnabled = engine.lootEnabled end
+    if name == "TheHunt" then
+        if switchingProfile and not engine.wsetMode then engine.wsetMode = "auto" end
+        engine.syncWset()
+    end
+    return true
 end
 
 local function saveSettings()
@@ -157,6 +177,7 @@ end
 engine = makeEngine({ name = name, data = data, game = game, claim = claim, loadSettings = loadSettings, statusBox = coreClient.call("statusBox", makeStatusBox()), version = package.version, stance = (coreClient.module("makeStance", makeStance))(),
     sharedLootWords = DGSharedLootWords })
 for field in pairs(savedFields) do defaults[field] = engine[field] end
+if name == "TheHunt" then loadSettings() end
 
 local function character()
     local char = gmcp and gmcp.Char or {}
@@ -206,7 +227,7 @@ local abbreviate = coreClient.call("abbreviate", makeAbbreviations())
 local styles = "auto status/stats claws bite weapon spells ma brawl missile"
 
 function package.setStyle(style, subtype)
-    loadSettings()
+    if not loadSettings() then return package.say("Wait for the character's race and class to load before setting wset.") end
     local problem
     style, problem = abbreviate(style, styles)
     if problem then return package.say(problem) end
@@ -216,7 +237,7 @@ end
 
 function package.adoptSettings(legacy)
     if name == "GrindShield" then return end
-    loadSettings()
+    if not loadSettings() then return end
     for field, expectedType in pairs(savedFields) do
         if type(legacy[field]) == expectedType then engine[field] = legacy[field] end
     end
@@ -259,9 +280,9 @@ function package.run(action, aliasName)
         package.say(command .. " check | update | rollback. Use the script while present at the keyboard.")
     end
     if name == "GrindShield" then return engine.command(action) end
-    loadSettings()
+    local loaded = loadSettings()
     engine.command(action, aliasName == "cemhunt" and "cemhunt" or command)
-    if action ~= "" and action ~= "status" and action ~= "help" and action ~= "start" and action ~= "stop" then
+    if loaded and action ~= "" and action ~= "status" and action ~= "help" and action ~= "start" and action ~= "stop" then
         saveSettings()
     end
 end
