@@ -38,6 +38,7 @@
 -- Heart Clerics sit and use Lay Hands at 50 HP or less and resume above 80%.
 -- Monitanian Fighters fight first, then sit and treat in a clear room until over 90% HP.
 -- Strip corpses and collect ground loot before combat, recovery or movement.
+-- With item pickup on and breakbags off, pack loose loot into carried containers in every area.
 -- In group mode, Heart Clerics check groupmates every 8 seconds in combat and when the room clears.
 -- Follow-up checks in quiet rooms wait 20 seconds, including after moving to another empty room.
 -- Heal pale or worse groupmates, and use Vigor for fatigued, haggard, or exhausted groupmates.
@@ -299,7 +300,7 @@ local function huntAreaStatus()
 end
 
 local pickupOrder = { "coin", "bag", "pouch", "sack", "box", "coffer", "chest", "torture" }
-local containerKeywords = { bag = true, pouch = true, beltpouch = true, sack = true,
+local containerKeywords = { basket = true, bag = true, pouch = true, beltpouch = true, sack = true,
     box = true, strongbox = true, coffer = true, chest = true, satchel = true, backpack = true, knapsack = true }
 local grindGearOrder = {
     "dark oiled leather breastplate",
@@ -2573,7 +2574,7 @@ function hunt.nestsLootContainers()
 end
 
 function hunt.lairPacking()
-    if not hunt.inOrkLair(hunt.room) or not hunt.itemsEnabled or hunt.grindTurning or hunt.breakBagsEnabled then return end
+    if not hunt.itemsEnabled or not hunt.nestsLootContainers() then return end
     hunt.lairLoot = hunt.lairLoot or { pending = {} }
     return hunt.lairLoot
 end
@@ -2618,7 +2619,12 @@ hunt.lairPackWords = {
 
 function hunt.lairPackSelector(inventory, item)
     local name = item.name
-    if hunt.isPersonalHandGear(name) then return end
+    if hunt.isPersonalHandGear(name) or isFoodOrDrink(name) or containerInfo(name)
+        or name:match("^broken ") or name:match("^ruined ") or name:match("%f[%a]packs?%f[%A]$")
+        or name:match("%f[%a]quivers?%f[%A]") or name:match("%f[%a]runes?%f[%A]") then return end
+    if not item.picked and (hunt.weaponRotationEnabled or hunt.inMercenaryYard())
+        and (name:match("short iron mace$") or name:match("short iron rapier$")
+            or name:match("short iron dagger$") or name:match("%f[%a]sword$")) then return end
     local packing = hunt.lairLoot
     local misses = packing.misses and packing.misses[name] or {}
     local catalog = itemSelectors[name] or {}
@@ -2629,10 +2635,13 @@ function hunt.lairPackSelector(inventory, item)
     end
     add(packing.words and packing.words[name])
     add(hunt.lairPackWords[name])
-    add(item.word)
+    -- A successful pickup is stronger evidence than the final word of the description.
+    if item.picked then add(item.word) end
     add(learnedLootKeywords[name])
+    for _, word in ipairs(catalog.containerExact or {}) do add(word) end
     for _, word in ipairs(catalog.container or {}) do add(word) end
     for _, word in ipairs(catalog.ground or {}) do add(word) end
+    add(item.word)
     for word in name:gmatch("[a-z][a-z0-9'-]*") do add(word) end
     for _, word in ipairs(words) do
         local ordinal, safe = 1, true
@@ -2829,15 +2838,16 @@ local function observeGroundPickup(line, prompt)
     if confirmed then
         hunt.pickupTried[pending.keyword] = nil
         local packing = hunt.lairPacking()
+        local rogue = hunt.rogueStow
         if packing and not pending.interleaved and pending.keyword ~= "coin" and not isFoodOrDrink(name) and not containerInfo(name)
-            and #packing.pending < 24 then
-            packing.pending[#packing.pending + 1] = { name = name, word = name:match("([a-z][a-z0-9'-]*)$") }
+            and not (rogue and name == rogue.dagger) and #packing.pending < 24 then
+            packing.pending[#packing.pending + 1] = { name = name, word = word, picked = true }
             if packing.inventory then
                 packing.inventory[#packing.inventory + 1] = { name = name, quantity = 1, carried = true }
             end
         end
-        local rogue = hunt.rogueStow
         if rogue and name == rogue.dagger then
+            if packing then packing.inventory, packing.scanned = nil, nil end
             hunt.rogueStow = nil
             if not pending.interleaved then
                 hunt.containerWork = { name = rogue.name, keyword = "sack", nest = true, pickedState = "open",
@@ -2970,6 +2980,9 @@ function hunt.observeLootCapacity(line)
     local lower = line:lower()
     local gained = lower:match("^you pick up (.+)%.$") or lower:match("^you remove the (.+) from your .-backpack%.$")
     local dropped = lower:match("^you drop (.+)%.$")
+    if dropped and hunt.lairLoot and dropped ~= "your bandages and have to start again" then
+        hunt.lairLoot.scanned, hunt.lairLoot.inventory = nil, nil
+    end
     local lost = (dropped ~= "your bandages and have to start again" and dropped)
         or lower:match("^you place (.+) within your .-backpack%.$")
         or lower:match("^you throw (.-) which ")
@@ -3502,11 +3515,12 @@ local function handleDeath(line)
     local snarlingDeath = line:match("^The .-wild snarling beast growls softly and collapses with a final whimper, its head lolling%.$")
         or line:match("^The .-wild snarling beast bares its teeth in a contorted snarl before its stubby legs give out with a nasty thud%.$")
     local orkDeath = line:match("^The .-ork scrabbles at the ground and squeals before becoming still%.$")
+    local golem = line:lower():match("^the (.-%f[%a]golem) whirs to a stop%.$")
     local rogue = line:lower():match("^the (.-rogue) clutches %a+ chest and mutters a final curse before collapsing%.$")
     local noviceDeath = hunt.inMercenaryYard() and (
         line:match("^The .-novice mercenary staggers backward, .- before collapsing into the bloodstained sand%.$")
         or line:match("^The .-novice mercenary makes one final, desperate attempt .- crumpling to the ground, training brought to a sudden end%.$"))
-    if not dropped and not noviceDeath and not snarlingDeath and not orkDeath and not rogue
+    if not dropped and not noviceDeath and not snarlingDeath and not orkDeath and not rogue and not golem
         and not (line:match("^The .+ falls apart%.$") or line:match("^But the .+ is dead!$")
         or line:match("^The .+ just died%.$")
         or line:match("^The .+ clatters into a pile of lifeless bones%.$")
@@ -3517,7 +3531,7 @@ local function handleDeath(line)
         or line:match("^The .+ lets out a guttural moan and crashes heavily to the ground%.$")
         or line:match("^The .+ collapses to the ground a final time with a massive THUD%.$")) then return false end
     hunt.rejectedTargets, hunt.pickupTried = {}, {}
-    local dead = rogue or line:lower():match("^but the (.+) is dead!$")
+    local dead = golem or rogue or line:lower():match("^but the (.+) is dead!$")
         or line:lower():match("^the (.-) scrabbles at the ground and squeals before becoming still%.$")
     local fallen = dead or line:lower():match("^the (.+) just died%.$")
     if fallen then hunt.forgetRunIn(fallen) end
@@ -5092,6 +5106,8 @@ function hunt.packLairLoot(now)
     local packing = hunt.lairPacking()
     if not packing or hunt.containerWork then return false end
     if not packing.scanned then
+        -- Do not open a hunt by scanning the pack instead of engaging a live target.
+        if hunt.target and not packing.pending[1] and not packing.active then return false end
         packing.scanned = true
         hunt.containerWork = { nest = true, lairProbe = true, stage = "inventory" }
         return lootOrkContainer(now)

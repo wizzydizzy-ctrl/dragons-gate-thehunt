@@ -1,5 +1,7 @@
 -- Starter targets observed in ordinary player rooms.
 return {
+    ["silver golem"] = "golem",
+    ["gnomish tinkerer"] = "tinkerer",
     ["grave robber"] = "robber",
     ["unholy acolyte"] = "acolyte",
     ["dark hound"] = "hound",
