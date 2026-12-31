@@ -1,6 +1,8 @@
 -- Keep the DragonGate shared Lua files and catalogs beside this file.
 -- thehunt start       Hunt mapped mobs in any area. Random walking is off by default.
 -- thehunt status      Show the current target or recovery state.
+-- thehunt stats       Show the current or last session's results.
+-- thehunt debug       Show the last command, waiting reason and time left.
 -- thehunt stop        Stop the hunt.
 -- thehunt walking     Toggle random walking. Add on or off to set it explicitly.
 -- thehunt stance NAME Choose a hunting stance. Accepts prefixes such as fren or agg.
@@ -31,12 +33,11 @@
 -- Turn Undead defaults to on for clerics. Other classes attack undead directly.
 -- Grave robbers are living and use the selected attack style.
 -- Skip collared pets and any target whose command keyword could select a pet.
--- In empty rooms, clerics use Heal until HP is over 90%.
+-- With healup on, recover above 85% HP in a clear room.
 -- TheHunt recovers below 20 fatigue in a clear room or below 5 during combat.
--- Dragons only cast Dragon Vigor below 50% fatigue, including in empty rooms.
--- After looting a clear room, Dragons treat to 80% HP before casting Vigor.
+-- Dragons use Vigor at 10 fatigue or less during combat, then let it pulse.
 -- Heart Clerics sit and use Lay Hands at 50 HP or less and resume above 80%.
--- Monitanian Fighters fight first, then sit and treat in a clear room until over 90% HP.
+-- Fighters use First Aid during clear-room recovery.
 -- Strip corpses and collect ground loot before combat, recovery or movement.
 -- With item pickup on and breakbags off, pack loose loot into carried containers in every area.
 -- In group mode, Heart Clerics check groupmates every 8 seconds in combat and when the room clears.
@@ -157,8 +158,8 @@ local settings = {
     defendRetryDelay = 8,
     snarlingCorpseMemory = 120,
     runeRefreshInterval = 60,
-    actionReplyDelay = 0.20,
-    lootReplyDelay = 0.40,
+    actionReplyDelay = 0.12,
+    lootReplyDelay = 0.25,
     lootQueueDelay = 1,
     lootReplyTimeout = 12,
     targetRetryDelay = 3,
@@ -194,11 +195,15 @@ local spellsByName, spellRunes, distributions = {}, {}, {}
 function hunt.refreshSpellCatalog()
     if hunt.spellRecords == catalog.records then return end
     hunt.spellRecords = catalog.records
+    hunt.vigorRecords = {}
     spellsByName, spellRunes = {}, {}
     for _, spell in ipairs(hunt.spellRecords) do
         local key = spell.name:lower()
         if not spellsByName[key] then spellsByName[key] = {} end
         table.insert(spellsByName[key], spell)
+        if (spell.event == 21 or spell.secondaryEvent == 21) and not spell.harmful then
+            table.insert(hunt.vigorRecords, spell)
+        end
         local runes = {}
         for _, label in ipairs(spell.runes or {}) do
             local name = label:match("^%d+%s+–%s+(.+)$")
@@ -572,7 +577,7 @@ function hunt.setWset(mode, subtype)
     if mode == "status" then message(wsetStatus()); return end
     if mode ~= "auto" and mode ~= "spells" and not attackVerbs[mode] then return end
 
-    hunt.fatigueFallback = nil
+    hunt.fatigueFallback, hunt.styleFallback = nil, nil
     hunt.practiceStyle = nil
     hunt.wsetMode = mode
     hunt.wsetWeaponType = mode == "weapon" and type(subtype) == "string" and subtype:lower() or nil
@@ -790,7 +795,7 @@ local function bestSpells(name, state, level, prepared, counts, fatigue)
         local slot = validSlot(item.number)
         if slot then
             for _, spell in ipairs(spellsByName[normalized(item.name)] or {}) do
-                local cost = tonumber(spell.cost)
+                local cost = hunt.spellCosts[spell.name] or tonumber(spell.cost)
                 if spell.attack and eligible(spell) and runesAvailable(spell, counts)
                     and (not fatigue or not cost or cost <= fatigue) then
                     local delay = spell.name == "light dart" and 7.25 or math.max(spell.delay or 0, 3) + 0.25
@@ -880,7 +885,30 @@ local function observeRunes(line)
 
     local cast = hunt.pendingRuneCast
     if not cast or cast.character ~= name or getEpoch() > cast.replyUntil then return end
-    if line:match("^Weaving those runes cost you %d+ FPs?%.$") then
+    local spent = tonumber(line:match("^Weaving those runes cost you (%d+) FPs?%.$"))
+    local required = tonumber(line:match("^You need (%d+) fatigue points? for this runespell!%s+Your invocation fails%."))
+    local fizzle = line == "You lose control of the runes and they fly apart!"
+    if spent or required then
+        hunt.spellCosts[cast.record.name] = spent or required
+    end
+    if fizzle or required or line == "But the runes quickly fly apart after being called!" then
+        -- A lost weave can still cost FP and charges. Let its cost line settle the ledger.
+        if not fizzle then hunt.pendingRuneCast = nil else cast.failed = true end
+        if cast.record.name == "dragon dart" then hunt.dragonDartUntil = nil end
+        if cast.record.name == "dragon vigor" then hunt.dragonVigorUntil = nil end
+        if cast.kind == "vigor" then hunt.nextVigor = getEpoch() + 0.6 end
+        if cast.kind == "heal" then hunt.nextHeal = getEpoch() + 0.6 end
+        if cast.kind == "globe" and hunt.righteousGlobe then hunt.righteousGlobe.pendingUntil = nil end
+        if cast.groupmate then
+            hunt.groupSpellRetry[cast.kind][cast.groupmate] = nil
+            local patient = hunt.diagnosedGroup[cast.groupmate]
+            if patient then patient[cast.kind] = cast.need end
+        end
+        hunt.lastRecovery = "Spell failed, checking fatigue"
+        if hunt.combatRequest and cast.kind == "attack" then hunt.combatRequest.awaiting = false end
+        return true
+    end
+    if spent then
         if hunt.runeCharacter == name and hunt.runeCounts then
             for _, rune in ipairs(spellRunes[cast.record]) do
                 local count = hunt.runeCounts[rune]
@@ -919,8 +947,8 @@ local function sameTacticalRank(controller)
     local tactical = controller and controller.tactical
     if not tactical or type(tactical.status) ~= "function" then return nil, false end
     local status = tactical:status()
-    if status.pending or tactical.room ~= hunt.room or status.stale or #status.ranks == 0 then
-        return nil, status.pending
+    if not status or status.pending or tactical.room ~= hunt.room or status.stale or #(status.ranks or {}) == 0 then
+        return nil, status and status.pending
     end
     for _, rank in ipairs(status.ranks) do
         if rank.offset == 0 then
@@ -1080,6 +1108,14 @@ end
 
 local function issue(command, delay, kind, key)
     local now = getEpoch()
+    if not hunt.grindTurning and (kind == "sit" or kind == "stand") then
+        if hunt.postureReply then return end
+        hunt.postureReply = { kind = kind, deadline = now + settings.roomReplyTimeout }
+    end
+    hunt.lastCommand = command
+    if kind == "range" or kind == "attack" then
+        hunt.engagedRoom, hunt.engagedIdentity = hunt.room, key
+    end
     hunt.readyAt = now + delay
     hunt.lastAction, hunt.lastKey = kind, key
     if hunt.grindTurning and (kind == "sit" or kind == "stand" or kind == "lay hands") then
@@ -1116,6 +1152,13 @@ end
 
 local function releaseActionDelay(delay)
     hunt.readyAt = math.min(hunt.readyAt, getEpoch() + (delay or settings.actionReplyDelay))
+end
+
+function hunt.confirmPosition(kind)
+    if hunt.postureReply and hunt.postureReply.kind == kind then
+        hunt.postureReply, hunt.retrying.posture = nil, nil
+        releaseActionDelay()
+    end
 end
 
 local function observeGrindAction(line, delay)
@@ -1243,6 +1286,7 @@ local function waitingForRecovery(now, hp)
 end
 
 local function invokeSpell(spell, targetName, kind, key, patient)
+    if hunt.pendingRuneCast and hunt.pendingRuneCast.failed then invalidateRunes() end
     hunt.pendingRuneCast = { record = spell.record, character = normalized(hunt.character), kind = kind,
         groupmate = patient and patient.key, need = patient and patient[kind],
         replyUntil = getEpoch() + settings.combatReplyTimeout }
@@ -1339,6 +1383,10 @@ local function resyncGrindQueue()
 end
 
 local function resetRoomActions()
+    hunt.engagedRoom, hunt.engagedIdentity = nil, nil
+    if hunt.retrying then
+        hunt.retrying.pickup, hunt.retrying.container, hunt.retrying.strip = nil, nil, nil
+    end
     hunt.rejectedTargets, hunt.aggressionBlocked, hunt.loot, hunt.liveCounts = {}, {}, {}, {}
     hunt.deadTurnCommands = {}
     hunt.immobilizedTarget, hunt.pendingTurn = nil, nil
@@ -1915,6 +1963,7 @@ local function targetAdvanced(line)
     local recovery = hunt.rankRecovery
     if (hunt.target and matchesTarget(subject)) or (recovery and hunt.readingRoom and not hunt.target
         and combatantIdentity(subject) == recovery.identity) then
+        hunt.engagedRoom, hunt.engagedIdentity = hunt.room, combatantIdentity(subject)
         hunt.rankRecovery = { identity = combatantIdentity(subject), tried = "retry" }
         hunt.rangeCommand = nil
         if recovery then releaseRankDelay() end
@@ -1926,7 +1975,8 @@ function hunt.cachedTacticalDirection()
     local tactical = controller and controller.tactical
     if not tactical or tactical.room ~= hunt.room or type(tactical.status) ~= "function" then return end
     local snapshot = tactical:status()
-    if snapshot.stale or snapshot.pending or type(snapshot.age) ~= "number" or snapshot.age > 5 then return end
+    if not snapshot or snapshot.stale or snapshot.pending or type(snapshot.age) ~= "number"
+        or snapshot.age < 0 or snapshot.age > 5 then return end
     local offset, count = nil, 0
     for _, rank in ipairs(snapshot.ranks or {}) do
         for _, group in ipairs(rank.groups or {}) do
@@ -2763,9 +2813,23 @@ function hunt.finishOakContainer(work)
     if work.lair and work.opened then
         local packing = hunt.lairLoot
         packing.inventory = nil
+        -- The opening reply changes one known carried row. Keep the ordinal
+        -- evidence from that report only when both sections completed.
+        if work.packInventory and work.inventoryComplete and not work.daggerInterleaved then
+            local selector = hunt.carriedContainerSelector(work.packInventory, work.name, work.pickedState)
+            if selector and selector == work.selector then
+                for _, row in ipairs(work.packInventory) do
+                    if row.carried and row.bag == work.name and row.state == work.pickedState then row.state = "open" end
+                end
+                packing.inventory = work.packInventory
+            end
+        end
         packing.pressureChecked = nil
         if packing.bagCounts then packing.bagCounts[work.name] = nil end
         if packing.retired then packing.retired[work.name] = nil end
+        for i, bag in ipairs(packing.closedBags or {}) do
+            if bag.name == work.name then table.remove(packing.closedBags, i); break end
+        end
         if not packing.active then packing.active, packing.full, packing.itemCount = work.name, nil, nil
         elseif packing.active ~= work.name and not packing.spare then packing.spare = work.name end
         if work.fromStrip and work.name ~= packing.active and work.name ~= packing.spare then packing.extraBags = true end
@@ -2839,6 +2903,7 @@ local function observeGroundPickup(line, prompt)
         or lower == "hmmm, it appears to be stuck in place!"
         or lower == "you must stand up first!"
     if not confirmed and not refused then return end
+    hunt.retrying.pickup = nil
     hunt.pickupRequest, hunt.confirmedStripLoot = nil, nil
     hunt.lootReadyAt = getEpoch() + settings.lootReplyDelay
     if inventoryFull and pending.name then
@@ -3045,6 +3110,7 @@ local function observeLootSwap(line, now)
                 hunt.lootSwap = nil
                 return
             end
+            hunt.retrying.inventory = nil
             local count = swap.count or 0
             hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
             if swap.yardInventory then
@@ -3148,8 +3214,8 @@ local function observeContainerWork(line, prompt)
                         keyword = keyword, state = state, backpack = backpack, quantity = quantity,
                         carried = work.readingCarried }
                 end
-                if work.lairProbe then work.count = work.count + quantity end
-                if work.lairProbe and work.readingCarried then
+                if work.lairProbe or work.combinedProbe then work.count = work.count + quantity end
+                if (work.lairProbe or work.combinedProbe) and work.readingCarried then
                     if keyword and not backpack and state == "open" and quantity == 1 then
                         work.openBags[#work.openBags + 1] = name
                     elseif keyword and not backpack and state == "closed" and quantity == 1 then
@@ -3179,8 +3245,7 @@ local function observeContainerWork(line, prompt)
                     local position = (work.ordinals[keyword] or 0) + 1
                     work.ordinals[keyword] = position + quantity - 1
                     local selector = position == 1 and keyword or position .. " " .. keyword
-                    if not backpack and name == expected and state == work.pickedState
-                        and (not (stowing or work.lairRotate or work.lairAdopt) or work.readingCarried) then
+                    if not backpack and name == expected and state == work.pickedState and work.readingCarried then
                         work.matches, work.selector, work.open = work.matches + quantity, selector, state == "open"
                     end
                     local previous = work.previous
@@ -3196,13 +3261,21 @@ local function observeContainerWork(line, prompt)
                         work.position, work.open, work.broken = work.count, state == "open", state == "broken"
                     end
                 end
-            elseif lowered:match("^your inventory totals ") or (prompt and not (work.lairProbe or work.lairInventory or work.stowLocked)) then
+            elseif lowered:match("^your inventory totals ") or (prompt and not work.packInventory) then
+                work.inventoryComplete = work.sawEquipped and work.readingCarried and not work.daggerInterleaved
+                if work.combinedProbe and work.inventoryComplete then
+                    hunt.reconcileLairInventory(work)
+                    hunt.lairLoot.scanned = true
+                    work.combinedProbe = nil
+                end
                 if work.lairProbe then
                     hunt.reconcileLairInventory(work)
                     nextStage = "done"
                 elseif work.lairRotate then
                     if work.matches == 1 and work.previousMatches == 1 and work.previousSelector ~= work.selector
-                        and not work.daggerInterleaved then
+                        and work.inventoryComplete and hunt.lairBagSelector(work.packInventory, work.name) == work.selector
+                        and hunt.lairBagSelector(work.packInventory, work.previous.name) == work.previousSelector then
+                        hunt.lairLoot.inventory = work.packInventory
                         nextStage = "nest"
                     else
                         hunt.lairLoot.spare = nil
@@ -3369,6 +3442,7 @@ local function observeContainerWork(line, prompt)
         nextStage = "done"
     end
     if not nextStage then return end
+    if hunt.retrying.container == stage then hunt.retrying.container = nil end
     if stage == "inspect bag" and not work.daggerInterleaved
         and not (hunt.lairLoot.bagCounts and hunt.lairLoot.bagCounts[work.name] ~= nil) then
         hunt.recordLairBagCount(work.name, false)
@@ -3387,10 +3461,22 @@ local function observeContainerWork(line, prompt)
                     packing.retired[work.previous.name] = true
                 end
                 packing.active, packing.spare, packing.full, packing.itemCount = work.name, nil, nil, nil
-                packing.inventory = nil
-                packing.pressureChecked = nil
+                local inventory = packing.inventory
+                packing.inventory, packing.pressureChecked = nil, nil
+                if work.nested and inventory and hunt.lairBagSelector(inventory, work.previous.name) == work.previousSelector
+                    and hunt.lairBagSelector(inventory, work.name) == work.selector then
+                    for i, row in ipairs(inventory) do
+                        if row.carried and row.bag == work.previous.name and row.state == "open" then
+                            table.remove(inventory, i)
+                            packing.inventory = inventory
+                            break
+                        end
+                    end
+                end
                 if packing.bagCounts then
+                    local count = packing.bagCounts[work.name]
                     packing.bagCounts[work.previous.name], packing.bagCounts[work.name] = nil, nil
+                    if packing.inventory and type(count) == "number" then hunt.recordLairBagCount(work.name, count + 1) end
                 end
                 if packing.extraBags or work.pressureNest then
                     packing.scanned, packing.extraBags = nil, nil
@@ -3549,6 +3635,8 @@ local function handleDeath(line)
         or line:match("^The .+ staggers and collapses in a heap, its blood staining the ground%.$")
         or line:match("^The .+ lets out a guttural moan and crashes heavily to the ground%.$")
         or line:match("^The .+ collapses to the ground a final time with a massive THUD%.$")) then return false end
+    hunt.engagedIdentity = nil
+    if hunt.session and not dropped and not line:match("^But the ") then hunt.session.kills = hunt.session.kills + 1 end
     hunt.rejectedTargets, hunt.pickupTried = {}, {}
     local dead = golem or rogue or line:lower():match("^but the (.+) is dead!$")
         or line:lower():match("^the (.-) scrabbles at the ground and squeals before becoming still%.$")
@@ -3967,6 +4055,7 @@ do
     end
 
     local function yardFinish(work)
+        if work.pending and hunt.retrying.practice == work.pending.kind then hunt.retrying.practice = nil end
         work.pending = nil
         if hunt.lastAction == "yard practice" then releaseActionDelay() end
     end
@@ -4483,6 +4572,148 @@ do
     end
 end
 
+-- Session accounting uses passive observations only. Never request a HUD
+-- refresh or send a game command to populate a report.
+do
+    function hunt.sampleSession(now, force)
+        local s = hunt.session
+        if not s or s.ended then return end
+        local data, name = vitals()
+        if name ~= s.character then return end
+        local hp, maximum = tonumber(data.hp), tonumber(data.hp_max)
+        if hp and maximum then
+            if s.hp and s.maximum == maximum and hp > s.hp then s.healed = s.healed + hp - s.hp end
+            s.hp, s.maximum = hp, maximum
+        end
+        if tonumber(data.gold) and tonumber(data.silver) then
+            s.wallet = tonumber(data.gold) * 100 + tonumber(data.silver)
+            s.opening = s.opening or s.wallet
+        end
+        if not force and now < (s.nextSample or 0) then return end
+        s.nextSample = now + 1
+        local state = characterHud(normalized(name))
+        for _, skill in ipairs(state and state.skills and state.skills.items or {}) do
+            local level, left = tonumber(skill.level), tonumber(skill.remain)
+            if level and left and left >= 0 and skill.name then
+                local old = s.skills[skill.name]
+                if old and old.level == level and left < old.left then
+                    s.uses = s.uses + old.left - left
+                end
+                if not old or level > old.level or (level == old.level and left < old.left) then
+                    s.skills[skill.name] = { level = level, left = left }
+                end
+            end
+        end
+    end
+
+    function hunt.countLine(line)
+        local s = hunt.session
+        if not s or s.ended then return end
+        local damage = tonumber(line:match("^Your .+ takes (%d+) points? of .+ damage!$"))
+        if damage then s.damage = s.damage + damage; return end
+        local amount, metal = line:match("^You pick up (%d+) (%a+) coins?%.$")
+        if not amount then amount, metal = line:match("^You remove (%d+) (%a+) coins? from .+%.$") end
+        if amount and (metal == "silver" or metal == "gold") then
+            s[metal] = s[metal] + tonumber(amount)
+            return
+        end
+        local got = line:match("^You pick up (.+)%.$")
+        local lost = line:match("^You drop (.+)%.$") or line:match("^You throw (.-) which ")
+        if not got and not lost then return end
+        local key = groundLootName((got or lost):gsub("^your ", ""))
+        if key:match("%f[%a]coins?$") then return end
+        local row = s.retained[key]
+        if got then
+            local value = valueForLoot(key)
+            row = row or { count = 0, sale = value and math.floor(value.cost / 2) }
+            s.retained[key], row.count = row, row.count + 1
+            s.pickups = s.pickups + 1
+        elseif row and row.count > 0 then
+            row.count = row.count - 1
+        else return end
+        local sign = got and 1 or -1
+        if row.sale then s.value = s.value + sign * row.sale
+        else s.unknown = s.unknown + sign end
+    end
+
+    local function box(title, rows)
+        if packaged and packaged.statusBox then return packaged.statusBox(title, packaged.version, rows) end
+        for _, row in ipairs(rows) do message(row[1] .. "  " .. tostring(row[2])) end
+    end
+
+    function hunt.showStats()
+        local now, s = getEpoch(), hunt.session
+        if not s then return box("TheHunt Stats", {{ "Session", "No hunt recorded yet" }}) end
+        hunt.sampleSession(now, true)
+        local seconds = math.max(0, math.floor((s.ended or now) - s.started))
+        local coins = s.silver + s.gold * 100
+        local net = s.wallet and s.wallet - s.opening or coins
+        local hourly = seconds > 0 and math.floor((net + s.value) * 3600 / seconds) .. " silver" or "Pending"
+        box("TheHunt Stats", {
+            { "Character", s.character }, { "Session", s.ended and "Finished" or "Running" },
+            { "Elapsed", ("%02d:%02d:%02d"):format(math.floor(seconds/3600), math.floor(seconds/60)%60, seconds%60) },
+            { "Kills seen", s.kills }, { "Coins collected", ("%d gold, %d silver"):format(s.gold, s.silver) },
+            { "Item pickups", s.pickups }, { "Est. resale held", s.value .. " silver" },
+            { "Unpriced items", s.unknown }, { s.wallet and "Wallet change" or "Coins in silver", net },
+            { "Est. profit/hour", hourly, "green" }, { "Damage taken", s.damage },
+            { "HP regained", s.healed }, { "Skill uses", next(s.skills) and s.uses or "Awaiting HUD skills" },
+        })
+    end
+
+    local function waiting(now)
+        if not hunt.running then return hunt.stopReason or "Stopped" end
+        local untilTime = math.max(hunt.textReadyAt, hunt.gmcpReadyAt)
+        if untilTime > now then return "Game roundtime", untilTime end
+        local scan = hunt.scoutScan
+        if scan and not scan.complete then return "Scouting exits", scan.deadline end
+        if hunt.postureReply then return "Confirm " .. hunt.postureReply.kind, hunt.postureReply.deadline end
+        if hunt.treatReply then return "Confirm " .. hunt.treatReply.kind, hunt.treatReply.deadline end
+        if hunt.stripReply then return "Confirm strip", hunt.stripReply.deadline end
+        if hunt.exhaustedAt then return "Recover fatigue for Lay Hands" end
+        if hunt.waitReason then return hunt.waitReason end
+        if hunt.pickupRequest then return "Pickup reply", hunt.pickupRequest.deadline end
+        if hunt.lootSwap then return "Inventory " .. hunt.lootSwap.stage, hunt.lootSwap.deadline end
+        local work = hunt.containerWork
+        if work then return "Container " .. work.stage, work.waiting end
+        local p = hunt.weaponPractice and hunt.weaponPractice.pending
+        if p then return "Weapon " .. p.kind, p.deadline end
+        if hunt.daylightShield and hunt.daylightShield.deadline then return "Daylight gear", hunt.daylightShield.deadline end
+        if hunt.rangeReply then return "Rank movement", hunt.rangeReply.deadline end
+        local combat = hunt.attackReply or hunt.yardCombat
+        if combat then return "Combat reply", combat.deadline end
+        if hunt.readingRoom or hunt.lookDeadline then return "Room view", hunt.roomReadDeadline or hunt.lookDeadline end
+        if hunt.prayer then return "Strengthen", hunt.prayer.deadline end
+        if (hunt.dragonDartUntil or 0) > now and hunt.target then return "Dragon Dart in flight", hunt.dragonDartUntil end
+        if hunt.lootReadyAt > now then return "Loot pacing", hunt.lootReadyAt end
+        if hunt.readyAt > now then return "Waiting after " .. (hunt.lastAction or "update"), hunt.readyAt end
+        if hunt.needsLook then return "Refresh room", hunt.lookAfter end
+        if hunt.lowHealthRetreat then return "Looking for recovery room" end
+        if hunt.heartRecovery or hunt.treating then return "Recovering HP" end
+        if not hunt.inScope then return "Outside hunting area" end
+        if hunt.roomObscured then return "Cannot see room" end
+        if roomOccupied() then return "Another player in room" end
+        if seatedGroupmate() then return "Seated group member" end
+        if hunt.target then return "Next combat action" end
+        return hunt.walk and "Choosing next room" or "Waiting for a target"
+    end
+
+    function hunt.showDebug()
+        local now = getEpoch()
+        local reason, deadline = waiting(now)
+        local packing = hunt.lairLoot
+        local rows = {
+            { "Session", hunt.running and "Running" or "Stopped" },
+            { "Room", hunt.room or "Unknown" }, { "Target", hunt.targetIdentity or "None" },
+            { "Last command", hunt.lastCommand or "None" }, { "Waiting for", reason, "yellow" },
+            { "Time left", deadline and ("%.2f seconds"):format(math.max(0, deadline - now)) or "-" },
+            { "Pending items", packing and #packing.pending or 0 },
+            { "Secured containers", hunt.savedBags and #hunt.savedBags or 0 },
+            { "Last recovery", hunt.lastRecovery or "None" },
+        }
+        box("TheHunt Debug", rows)
+    end
+end
+
 local function onOutput(line)
     line = line:match("^[%s%c]*(.-)[%s%c]*$")
     local now = getEpoch()
@@ -4495,6 +4726,7 @@ local function onOutput(line)
         return
     end
     if hunt.readScout(line) then return end
+    hunt.countLine(line)
     hunt.observeDaylightShield(line, now)
     hunt.gear:observe(line, now)
     if not hunt.running then return end
@@ -4531,10 +4763,10 @@ local function onOutput(line)
     local strip = hunt.stripReply
     if strip then
         if line:match("^You strip the .+'s body%.$") then
-            strip.began = true
+            strip.began, hunt.retrying.strip = true, nil
         elseif (strip.began and delay) or line:match("^I don't think the .+ appreciates that!$")
             or line == "I don't see what you are referring to." or line == "You must stand up first!" then
-            hunt.stripReply = nil
+            hunt.stripReply, hunt.retrying.strip = nil, nil
         elseif line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
             hunt.stripTried[strip.selector], hunt.stripReply = nil, nil
         elseif delay then
@@ -4542,14 +4774,21 @@ local function onOutput(line)
         end
     end
     local treatment = hunt.treatReply
+    if treatment and treatment.kind == "lay hands" and line == "You are too tired to lay hands on anyone!" then
+        hunt.treatReply, hunt.retrying.treatment = nil, nil
+        hunt.exhaustedAt = tonumber(vitals().fatigue) or 0
+        hunt.lastRecovery = "Too tired for Lay Hands"
+        releaseActionDelay()
+        return
+    end
     if treatment then
         if (treatment.kind == "lay hands" and line == "You place your hands upon your chest and pray for a moment.")
             or (treatment.kind ~= "lay hands" and line == "You tend your wounds.") then
-            treatment.began = true
+            treatment.began, hunt.retrying.treatment, hunt.exhaustedAt = true, nil, nil
         elseif (treatment.began and delay) or line == "Target is not injured."
             or line == "Target must be sitting or lying upon the ground to be healed."
             or line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
-            hunt.treatReply = nil
+            hunt.treatReply, hunt.retrying.treatment = nil, nil
             if treatment.kind == "lay hands" and line == "Target must be sitting or lying upon the ground to be healed." then
                 sitting, standing, hunt.lyingDown = false, true, false
                 releaseActionDelay()
@@ -4565,6 +4804,7 @@ local function onOutput(line)
     end
     local queueChanged = line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full")
     if queueChanged then
+        hunt.postureReply = nil
         if hunt.rangeReply or hunt.attackReply then
             hunt.rangeReply, hunt.attackReply = nil, nil
             refreshTarget()
@@ -4578,7 +4818,10 @@ local function onOutput(line)
         hunt.readyAt = now + 1
     end
     if delay then
-        hunt.textReadyAt = math.max(hunt.textReadyAt, now + delay + 0.25)
+        if hunt.postureReply then
+            hunt.postureReply.deadline = math.max(hunt.postureReply.deadline, now + delay + settings.roomReplyTimeout)
+        end
+        hunt.textReadyAt = math.max(hunt.textReadyAt, now + delay + settings.actionReplyDelay)
         if hunt.rangeReply then
             hunt.rangeReply.deadline = math.max(hunt.rangeReply.deadline, hunt.textReadyAt + 1)
         end
@@ -4724,6 +4967,8 @@ local function onOutput(line)
             end
         end
         if hunt.readingRoom then
+            if hunt.lastAction == "look" then releaseActionDelay() end
+            if not hunt.corpse then hunt.retrying.strip = nil end
             hunt.roomReadDeadline, hunt.roomReadRetried, hunt.roomReadFailed = nil, nil, nil
         end
         hunt.readingRoom, hunt.mobList, hunt.playerList = false, nil, nil
@@ -4826,6 +5071,23 @@ local function onOutput(line)
     end
     if handleDeath(line) then return end
 
+    if hunt.lastAction == "attack" and hunt.lastAttackStyle and not hunt.grindTurning
+        and (line == "Your race does not possess the proper claws to scratch at anything!"
+            or line == "You cannot use your claws when both your hands are full."
+            or line:match("^Your race does not possess .-fangs")
+            or line:match("^Your race does not possess .-teeth")) then
+        local data = vitals()
+        local style = data.weapon_readied and "weapon" or hunt.dragonHuntStage() == "dragon/1st" and "spells"
+            or characterProfile(normalized(hunt.character)).melee or "brawl"
+        if style == hunt.lastAttackStyle then style = "brawl" end
+        hunt.styleFallback = { from = hunt.lastAttackStyle, to = style, weapon = data.weapon_readied,
+            shield = data.shield_readied }
+        hunt.attackReply, hunt.attackReplyMisses, hunt.yardCombat = nil, 0, nil
+        hunt.lastRecovery = "Style unavailable, using " .. style
+        message(hunt.lastRecovery .. " for this setup. Saved wset unchanged.")
+        releaseActionDelay()
+        return
+    end
     if hunt.attackReply and (line == "You're too tired to do that right now." or line == "You must stand up first!") then
         hunt.attackReply, hunt.attackReplyMisses = nil, 0
     end
@@ -4849,8 +5111,10 @@ local function onOutput(line)
         standing, sitting = false, true
         hunt.fatigueResting = false
         hunt.lyingDown = false
+        if line ~= "You must stand up first!" then hunt.confirmPosition("sit") end
         if hunt.lastAction == "sit" and line ~= "You must stand up first!" then releaseActionDelay() end
     elseif line == "You stand up." or line == "You are already standing!" then
+        hunt.confirmPosition("stand")
         standing, sitting = true, false
         hunt.fatigueResting = false
         hunt.lyingDown, hunt.knockedDown = false, false
@@ -4869,6 +5133,7 @@ local function onOutput(line)
         hunt.rankRecovery = hunt.targetIdentity and { identity = hunt.targetIdentity, pending = "tac" } or nil
         releaseRankDelay()
     elseif line == "You stumble and fall down!" or line == "You trip while attempting to step back!" then
+        hunt.postureReply = nil
         standing, sitting, hunt.lyingDown, hunt.knockedDown = false, false, true, true
         hunt.rankRecovery, hunt.rangeCommand, hunt.rangeReply = nil, nil, nil
         if hunt.lastAction == "range" then
@@ -4966,6 +5231,9 @@ end
 function hunt.stop(reason)
     if not hunt.running then return end
     hunt.pickupRequest, hunt.scoutScan = nil, nil
+    hunt.sampleSession(getEpoch(), true)
+    if hunt.session then hunt.session.ended = getEpoch() end
+    hunt.stopReason = reason or "Stopped"
     hunt.running = false
     hunt.grindTurning = false
     hunt.sharedRoom, hunt.shareAll = nil, false
@@ -5016,6 +5284,11 @@ local function stripCorpse()
     hunt.needsLook = true
 end
 
+function hunt.deferPacking()
+    return hunt.target and not hunt.roomClear and not hunt.gearInventoryFull
+        and (hunt.lootInventoryCount or 0) < 24
+end
+
 local function lootOrkContainer(now, beforeLook)
     if not hunt.itemsEnabled then return false end
     local work = hunt.containerWork
@@ -5059,6 +5332,28 @@ local function lootOrkContainer(now, beforeLook)
     if not work then return false end
 
     local stage = work.stage
+    -- Keep the bag in hand. Rebuild all ordinals after combat, even when
+    -- more than one container dropped or another pickup changed the order.
+    if hunt.deferPacking() and not work.waiting and (work.stowDagger or work.stowLocked
+        or work.lair and not work.lairAdopt and stage ~= "get" and stage ~= "coins") then
+        if #hunt.savedBags < 24 then
+            hunt.savedBags[#hunt.savedBags + 1] = { name = work.name, keyword = work.keyword,
+                nest = work.nest, lair = work.lair, pickedState = work.pickedState, stage = "inventory",
+                stowDagger = work.stowDagger, stowLocked = work.stowLocked, fromStrip = work.fromStrip,
+                rogueLoot = work.rogueLoot, coinTakes = work.coinTakes or 0 }
+        end
+        if packing then packing.scanned, packing.inventory = nil, nil end
+        hunt.containerWork = nil
+        return false
+    end
+    -- Yield between confirmed operations when another mob arrives. The
+    -- deferred inventory scan will rebuild selectors before any later put.
+    if hunt.deferPacking() and not work.waiting and (work.packItem or work.lairProbe or work.lairInventory
+        or work.lairRotate or stage == "inspect bag" or work.lairAdopt and stage == "inventory") then
+        if packing then packing.scanned = nil end
+        hunt.containerWork = nil
+        return false
+    end
     local command
     if hunt.breakBagsEnabled and (work.packItem or work.lairRotate or work.lairProbe or work.lairAdopt
         or work.lairInventory or work.stage == "inspect bag") then
@@ -5084,8 +5379,12 @@ local function lootOrkContainer(now, beforeLook)
                 work.count, work.sawEquipped = 0, nil
             end
         end
-        if work.lairProbe or work.lairInventory or work.stowLocked then
+        if work.lair or work.lairRotate or work.lairProbe or work.lairInventory or work.stowLocked then
             work.packInventory, work.sawEquipped, work.readingCarried = {}, nil, nil
+            if work.lair and packing and not packing.scanned and not work.stowLocked and not work.rogueLoot then
+                work.combinedProbe = true
+                work.openBags, work.closedBags, work.looseItems, work.count = {}, {}, {}, 0
+            end
         end
         command = "inventory"
     elseif stage == "coins" then command = "get coin from " .. work.selector
@@ -5123,7 +5422,7 @@ end
 
 function hunt.packLairLoot(now)
     local packing = hunt.lairPacking()
-    if not packing or hunt.containerWork then return false end
+    if not packing or hunt.containerWork or hunt.deferPacking() then return false end
     if not packing.scanned then
         -- Do not open a hunt by scanning the pack instead of engaging a live target.
         if hunt.target and not packing.pending[1] and not packing.active then return false end
@@ -5158,6 +5457,14 @@ function hunt.packLairLoot(now)
         if not packing.spare then return false end
         hunt.containerWork = { name = packing.spare, previous = { name = packing.active }, nest = true,
             lairRotate = true, pickedState = "open", stage = "inventory" }
+        if packing.inventory then
+            local old = hunt.lairBagSelector(packing.inventory, packing.active)
+            local new = hunt.lairBagSelector(packing.inventory, packing.spare)
+            if old and new and old ~= new then
+                local work = hunt.containerWork
+                work.stage, work.previousSelector, work.selector = "nest", old, new
+            end
+        end
     elseif packing.itemCount == nil or #packing.pending > 0 then
         if not packing.inventory then
             hunt.containerWork = { nest = true, lairInventory = true, stage = "inventory" }
@@ -5294,6 +5601,10 @@ local function lootNext(now, stripFirst)
     if pick("coin") then return true end
     if hunt.itemsEnabled then
         if hunt.orkContainers[1] and hunt.orkContainers[1].fromStrip and lootOrkContainer(now) then return true end
+        if hunt.savedBags[1] and not hunt.deferPacking() and not hunt.containerWork and not hunt.breakBagsEnabled then
+            hunt.containerWork = table.remove(hunt.savedBags, 1)
+            if lootOrkContainer(now) then return true end
+        end
         if hunt.packLairLoot(now) then return true end
         local rogue = hunt.rogueStow
         if rogue then
@@ -5558,7 +5869,7 @@ local function requestCorridors(now)
 end
 
 local function runeSupply(name, state, now)
-    if hunt.grindTurning and hunt.pendingRuneCast and now > hunt.pendingRuneCast.replyUntil then
+    if hunt.pendingRuneCast and now > hunt.pendingRuneCast.replyUntil then
         hunt.pendingRuneCast = nil
         invalidateRunes()
     end
@@ -5698,7 +6009,7 @@ local function recoverySpell(name, preferred, kind, now, fatigue, minimumWeaves)
                             if (counts[rune] or 0) <= minimumWeaves + 1 then nearMinimum = true; break end
                         end
                     end
-                    if (not fatigue or not record.cost or record.cost <= fatigue)
+                    if (not fatigue or (hunt.spellCosts[record.name] or tonumber(record.cost) or 0) <= fatigue)
                         and runesAvailable(record, counts, minimumWeaves) then
                         local delay = math.max(record.delay or 0, 3) + 0.25
                         if record.name == preferred then
@@ -5794,6 +6105,7 @@ end
 
 function hunt.recoverFatigue(name, fatigue, canCast, now, repeatUntilRecovered)
     local nameKey = normalized(name)
+    hunt.waitReason = "Recovering fatigue"
     local profile, class, race = characterProfile(nameKey)
     local psionic = class == "psion" or race == "psycian" or race == "psychian"
     local runicVigor = profile.vigor or class == "cleric" or class == "runemage"
@@ -5824,7 +6136,7 @@ function hunt.recoverFatigue(name, fatigue, canCast, now, repeatUntilRecovered)
             if now < hunt.nextVigor then return repeatUntilRecovered == true end
             local heartLow = profile.groupHealer and not hunt.grindTurning and fatigue and fatigue < settings.clearRoomFatigue
             local spell, waiting = recoverySpell(nameKey, profile.vigor, "vigor", now,
-                heartLow and fatigue or nil, heartLow and 1 or nil)
+                fatigue, heartLow and 1 or nil)
             if waiting then return true end
             if spell then
                 hunt.nextVigor = now + settings.spellRetry
@@ -5957,12 +6269,31 @@ local function careForGroup(groupmates, name, profile, canCast, now)
     return false
 end
 
+function hunt.layHands(name)
+    local data = vitals()
+    local fatigue = tonumber(data.fatigue)
+    if not fatigue then return end
+    if not hunt.grindTurning and (hunt.exhaustedAt or fatigue == 0) then
+        -- Do not repeat Lay Hands on the same exhausted vitals. A rejected
+        -- invocation can teach us the actual FP cost for this character.
+        if fatigue <= (hunt.exhaustedAt or 0) or fatigue < settings.combatFatigue then
+            local now = getEpoch()
+            if now < (hunt.exhaustedRetry or 0) then return end
+            if hunt.recoverFatigue(name, fatigue, data.weapon_readied == false, now, true) then return end
+            hunt.exhaustedRetry = now + 0.5
+            if fatigue <= (hunt.exhaustedAt or 0) then return end
+        end
+        hunt.exhaustedAt = nil
+    end
+    issue("lay hands on " .. name, 5.5, "lay hands")
+end
+
 function hunt.healUpAction(name, fatigue)
     local _, class, _, path = characterProfile(normalized(name))
     if sitting ~= true then
         issue("sit", 2, "sit")
     elseif class == "cleric" and path == "cleric/heart" then
-        issue("lay hands on " .. name, 5.5, "lay hands")
+        hunt.layHands(name)
     elseif not fatigue or fatigue > 0 then
         issue("treat " .. name, 7.25, "treat")
     end
@@ -5979,7 +6310,7 @@ end
 function hunt.recoverHeartInPlace(name, health)
     if health <= settings.resumeAt then
         if sitting == true then
-            issue("lay hands on " .. name, 5.5, "lay hands")
+            hunt.layHands(name)
         else
             issue("sit", 2, "sit")
         end
@@ -5989,7 +6320,7 @@ function hunt.recoverHeartInPlace(name, health)
         issue("stand", 2, "stand")
         return true
     end
-    hunt.heartRecovery, hunt.recovering = nil, false
+    hunt.heartRecovery, hunt.recovering, hunt.exhaustedAt = nil, false, nil
     return false
 end
 
@@ -6185,7 +6516,23 @@ local function chooseAttackSpell(name, fatigue)
     local counts, waiting = runeSupply(name, state, now)
     if waiting then return nil, true end
     if not counts then return end
-    local ranged, touch = bestSpells(name, state, level, prepared, counts, fatigue)
+    local budget = fatigue
+    if fatigue and not hunt.grindTurning and now >= (hunt.dragonVigorUntil or 0) then
+        -- Use the same eligible and prepared recovery spell the next action would use.
+        local profile = characterProfile(name)
+        local vigor = recoverySpell(name, profile.vigor, "vigor", now, nil, profile.groupHealer and 1 or nil)
+        if vigor then
+            budget = fatigue - (hunt.spellCosts[vigor.record.name] or tonumber(vigor.record.cost) or 0)
+        end
+    end
+    local ranged, touch = bestSpells(name, state, level, prepared, counts, budget)
+    if not ranged and not touch and budget and budget < fatigue then
+        local payable, close = bestSpells(name, state, level, prepared, counts, nil)
+        if payable or close then
+            hunt.recoverFatigue(hunt.character, fatigue, true, now, true)
+            return nil, true
+        end
+    end
     local chosen = ranged
     if touch and hunt.betterAttackSpell(touch, ranged) then
         local sameRank, pending = sameTacticalRank(controller)
@@ -6217,8 +6564,30 @@ local function needsTurn(fatigue)
         and (hunt.immobilizedTarget ~= hunt.targetIdentity or (hunt.grindTurning and not hunt.grindAttackEnabled))
 end
 
+-- Skip spell queries when there is enough fatigue for any known Vigor.
+function hunt.reserveVigor(cost, readied, fatigue, now)
+    if hunt.grindTurning or readied ~= false or not fatigue or fatigue < cost
+        or now < (hunt.dragonVigorUntil or 0) then return false end
+    local name = normalized(hunt.character)
+    local profile = characterProfile(name)
+    if not profile.vigor then return false end
+    local short = false
+    for _, spell in ipairs(hunt.vigorRecords) do
+        if fatigue < cost + (hunt.spellCosts[spell.name] or tonumber(spell.cost) or 0) then
+            short = true
+            break
+        end
+    end
+    if not short then return false end
+    local vigor, waiting = recoverySpell(name, profile.vigor, "vigor", now, nil, profile.groupHealer and 1 or nil)
+    if waiting then return true end
+    return vigor and fatigue < cost + (hunt.spellCosts[vigor.record.name] or tonumber(vigor.record.cost) or 0)
+        and hunt.recoverFatigue(hunt.character, fatigue, true, now, true)
+end
+
 local function attackNext(readied, fatigue, now)
     if needsTurn(fatigue) then
+        if hunt.reserveVigor(6, readied, fatigue, now) then return end
         if ensureRighteousGlobe() then return end
         hunt.pendingTurn = hunt.targetIdentity
         issue("turn " .. hunt.target, 5.25, "turn", hunt.targetIdentity)
@@ -6232,16 +6601,24 @@ local function attackNext(readied, fatigue, now)
         requestDragonStage(name, characterHud(name), now)
         return
     end
+    local fallback = hunt.styleFallback
+    if fallback and (fallback.weapon ~= readied or fallback.shield ~= vitals().shield_readied) then
+        hunt.styleFallback, fallback = nil, nil
+    end
+    if fallback and fallback.from == style then style = fallback.to end
+    if style == "claws" and readied and vitals().shield_readied then style = "weapon" end
     if style == "spells" then
         if now < (hunt.dragonDartUntil or 0) then return end
         local profile = characterProfile(name)
         local spell, waiting = chooseAttackSpell(name, fatigue)
         if waiting then return end
         if spell then
+            hunt.lastAttackStyle = nil
             invokeSpell(spell, hunt.target, "attack", hunt.targetIdentity)
             return
         end
         if hunt.dragonHuntStage() == "dragon/1st" then
+            hunt.waitReason = "No eligible prepared attack spell"
             if now >= (hunt.spellUnavailableNoticeAt or 0) then
                 message("No eligible attack spell. Check your prepared spells and rune charges.")
                 hunt.spellUnavailableNoticeAt = now + 30
@@ -6250,10 +6627,13 @@ local function attackNext(readied, fatigue, now)
         end
         style = profile.melee or "claws"
     end
+    if hunt.styleFallback and hunt.styleFallback.from == style then style = hunt.styleFallback.to end
     local verb = attackVerbs[style] or naturalAttackVerbs[style]
     if not verb then return end
     if verb == "claw" or naturalAttackVerbs[style] then
         if not fatigue then return end
+        if verb == "claw" and fatigue >= settings.combatFatigue
+            and hunt.reserveVigor(4, readied, fatigue, now) then return end
         if fatigue < settings.combatFatigue then
             hunt.recoverFatigue(hunt.character, fatigue, readied == false, now, true)
             return
@@ -6261,6 +6641,22 @@ local function attackNext(readied, fatigue, now)
         if hunt.prayer or (hunt.psiVigorReply and now < hunt.psiVigorReply) then return end
     end
 
+    -- Only pre-position on the first short-range action. Never replay a
+    -- cached offset after moving, a monster advance, or an explicit rank reply.
+    local melee = style == "claws" or style == "bite" or style == "brawl" or style == "ma"
+        or (style == "weapon" and not (hunt.wsetWeaponType or ""):match("^pole"))
+    if melee and not hunt.grindTurning and not hunt.hasPet and not hunt.unparsedMobList
+        and not hunt.rankRecovery and not hunt.rangeCommand
+        and (hunt.engagedRoom ~= hunt.room or hunt.engagedIdentity ~= hunt.targetIdentity) then
+        local direction = hunt.cachedTacticalDirection()
+        if direction == "advance" or direction == "retreat" then
+            if ensureRighteousGlobe() then return end
+            hunt.rankRecovery = { identity = hunt.targetIdentity, tried = direction, tacticalFirst = direction }
+            issue(direction .. " " .. hunt.target, settings.rangeReplyTimeout, "range", hunt.targetIdentity)
+            return
+        end
+    end
+    hunt.lastAttackStyle = style
     -- Match the player profile's missile setup while keeping both sends paced.
     if verb == "fire" and hunt.lastAction ~= "nock" then
         issue("nock dart", 1, "nock")
@@ -6269,8 +6665,54 @@ local function attackNext(readied, fatigue, now)
     issue(verb .. " " .. hunt.target, 4.5, "attack", hunt.targetIdentity)
 end
 
+-- Retry by returning to the normal decision tree, never by resending the
+-- old selector. A second missing response ends the session.
+function hunt.resync(kind, operation, now)
+    if hunt.retrying[kind] == operation then
+        hunt.stop("No confirmation after retrying " .. operation .. ". Check the last command.")
+        return
+    end
+    hunt.retrying[kind] = operation
+    hunt.lastRecovery = "Rechecking " .. operation
+    message(hunt.lastRecovery .. " after a missing reply.")
+    if kind == "posture" or kind == "treatment" then
+        local position = tonumber(vitals().position)
+        if kind == "treatment" and hunt.treatReply.began then hunt.retrying.treatment = nil end
+        if kind == "posture" and ((position == 2 and operation == "sit") or (position == 0 and operation == "stand")) then
+            hunt.retrying.posture = nil
+        end
+        if position == 0 or position == 2 then
+            standing, sitting, hunt.lyingDown = position == 0, position == 2, false
+            if standing then hunt.knockedDown = false end
+        end
+        hunt.postureReply, hunt.treatReply = nil, nil
+        return
+    end
+    if kind == "strip" then
+        local strip = hunt.stripReply
+        if not strip.began then hunt.stripTried[strip.selector] = nil else hunt.retrying.strip = nil end
+        hunt.stripReply = nil
+    else
+        if operation == "drop" or operation == "break" or operation == "discard" then
+            hunt.stop("Unconfirmed " .. operation .. ". Check your inventory before restarting.")
+            return
+        end
+        if hunt.pickupRequest and hunt.pickupRequest.keyword then hunt.pickupTried[hunt.pickupRequest.keyword] = nil end
+        hunt.pickupRequest, hunt.containerWork, hunt.lootSwap, hunt.swapTarget = nil, nil, nil, nil
+        hunt.lootInventoryCount, hunt.gearInventoryFull = nil, false
+        if hunt.lairLoot then
+            local p = hunt.lairLoot
+            p.inventory, p.scanned, p.full, p.bagCounts, p.itemCount, p.pressureChecked = nil, nil, nil, nil, nil, nil
+        end
+        hunt.collectDrops, hunt.refreshInventory = true, true
+    end
+    hunt.freshOrkDrops, hunt.orkContainers = nil, {}
+    lookRoom(now)
+end
+
 local function tick()
     if not hunt.running then return end
+    hunt.waitReason = nil
     if not hunt.grindTurning then
         local paused = hunt.scoutBlockedAtNight()
         if hunt.nightScoutPaused ~= paused then
@@ -6283,7 +6725,7 @@ local function tick()
     local light = DGAutoLight
     if light then
         local waiting, finished = light.waiting(hunt)
-        if waiting then return end
+        if waiting then hunt.waitReason = "Changing light source"; return end
         if finished and hunt.needsLook then hunt.lookAfter = getEpoch() + 0.5 end
     end
 
@@ -6323,6 +6765,7 @@ local function tick()
             or "A hostile mob interrupted treatment at 50% HP or less. Finding a clear room to recover.")
     end
     local now = getEpoch()
+    if now >= (hunt.session.nextSample or 0) then hunt.sampleSession(now) end
     if hunt.scoutResyncAt then
         if now < hunt.scoutResyncAt then return end
         hunt.scoutResyncAt = nil
@@ -6360,22 +6803,35 @@ local function tick()
         hunt.strengthenSucceeded = false
     end
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
+    if hunt.postureReply then
+        if now >= hunt.postureReply.deadline then hunt.resync("posture", hunt.postureReply.kind, now) end
+        return
+    end
     if hunt.treatReply then
         if now >= hunt.treatReply.deadline then
-            hunt.stop("No reply to " .. (hunt.treatReply.kind or "treat") .. ". TheHunt stopped to avoid adding to the server queue.")
+            hunt.resync("treatment", hunt.treatReply.kind, now)
         end
         return
     end
     if hunt.stripReply then
         if now >= hunt.stripReply.deadline then
-            hunt.stop("No reply to strip. TheHunt stopped to avoid adding to the server queue.")
+            hunt.resync("strip", "strip", now)
         end
         return
     end
     if hunt.heartRecovery and hunt.recoverHeartInPlace(name, health) then return end
     local yardPending = hunt.weaponPractice and hunt.weaponPractice.pending
     if yardPending then
-        if now >= yardPending.deadline then hunt.stop("Weapon practice timed out waiting for " .. yardPending.kind .. ".") end
+        if now >= yardPending.deadline then
+            local kind = yardPending.kind
+            if (kind == "inventory" or kind == "skill") and hunt.retrying.practice ~= kind then
+                hunt.retrying.practice, hunt.lastRecovery = kind, "Retrying weapon " .. kind
+                hunt.weaponPractice.pending = { kind = kind, confirmShield = yardPending.confirmShield, deadline = now + 8 }
+                issue(kind, 1, "yard practice")
+            else
+                hunt.stop("Weapon practice timed out waiting for " .. kind .. ".")
+            end
+        end
         return
     end
     local pendingLoot = hunt.pickupRequest
@@ -6388,7 +6844,9 @@ local function tick()
         or (hunt.containerWork and hunt.containerWork.waiting)
     if lootDeadline then
         if now >= lootDeadline then
-            hunt.stop("No reply to the loot command. TheHunt stopped to avoid adding to the server queue.")
+            if pendingLoot then hunt.resync("pickup", "pickup", now)
+            elseif hunt.lootSwap and hunt.lootSwap.deadline then hunt.resync("inventory", hunt.lootSwap.stage, now)
+            else hunt.resync("container", hunt.containerWork.stage, now) end
         end
         return
     end
@@ -6466,6 +6924,7 @@ local function tick()
             hunt.roomReadRetried, hunt.needsLook, hunt.lookAfter = true, true, 0
             if not canRecoverWithoutRoom then lookRoom(now); return end
         else
+            if not hunt.grindTurning then hunt.stop("Room view incomplete after retry. Check the room."); return end
             hunt.roomReadFailed, hunt.needsLook = true, true
             message("Room view incomplete after retry. Send look or move to refresh it.")
         end
@@ -6621,6 +7080,10 @@ local function tick()
         hunt.crowdEscape, hunt.escapeTried = nil, {}
     end
 
+    if canLoot and hunt.refreshInventory then
+        hunt.refreshInventory = nil
+        if hunt.checkLootCapacity(now) then return end
+    end
     if canLoot and lootNext(now, pursuing) then return end
     if pursuing and not healingUrgently and chaseNext() then return end
     if not grindTurning and hunt.roomClear
@@ -6656,7 +7119,7 @@ local function tick()
             return
         else
             hunt.recoveryHealth = nil
-            issue("lay hands on " .. name, 5.5, "lay hands")
+            hunt.layHands(name)
             return
         end
     end
@@ -6796,6 +7259,20 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.personalShield = previous and previous.personalShield or (hunt.character == name and hunt.personalShield) or nil
     hunt.daylightShield = not grindTurning and class == "fighter" and race == "monitanian" and {} or nil
     hunt.character, hunt.room = name, roomId()
+    hunt.session = previous and previous.session or {
+        started = getEpoch(), character = name, kills = 0, silver = 0, gold = 0, pickups = 0,
+        value = 0, unknown = 0, retained = {}, damage = 0, healed = 0, uses = 0, skills = {},
+    }
+    hunt.stopReason, hunt.session.ended = nil, nil
+    hunt.sampleSession(getEpoch(), true)
+    hunt.spellCosts = previous and previous.spellCosts or {}
+    hunt.postureReply = previous and previous.postureReply or nil
+    hunt.retrying = previous and previous.retrying or {}
+    hunt.savedBags = previous and previous.savedBags or {}
+    hunt.refreshInventory = nil
+    hunt.lastCommand, hunt.lastRecovery, hunt.exhaustedAt, hunt.lastAttackStyle = nil, nil, nil, nil
+    hunt.exhaustedRetry = nil
+    hunt.engagedRoom, hunt.engagedIdentity, hunt.styleFallback = nil, nil, nil
     hunt.sharedRoom, hunt.shareAll = nil, false
     hunt.allMobs = anyArea
     hunt.keepOakContainers = previous and previous.keepOakContainers or false
@@ -6916,7 +7393,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         message(huntAreaStatus() .. (hunt.walk and " Random walking on." or " Random walking off.")
             .. " Type thehunt stop to stop.")
     end
-    hunt.timer = tempTimer(0.25, tick, true)
+    hunt.timer = tempTimer(0.125, tick, true)
     tick()
 end
 
@@ -6951,6 +7428,8 @@ function hunt.recoveryState()
         clericVigorActive = hunt.clericVigorActive, gear = hunt.gear:snapshot(),
         treating = hunt.treating,
         treatingWithGroup = hunt.treatingWithGroup, finishedGroupRest = hunt.finishedGroupRest,
+        session = hunt.session, postureReply = hunt.postureReply, retrying = hunt.retrying, spellCosts = hunt.spellCosts,
+        savedBags = hunt.savedBags,
         treatReply = hunt.treatReply,
         stripReply = hunt.stripReply,
         fatigueResting = hunt.fatigueResting,
@@ -7014,6 +7493,7 @@ local function updateHuntLoot()
             if keyword ~= "coin" then hunt.loot[keyword] = nil end
         end
         hunt.lootOrder, hunt.orkContainers, hunt.freshOrkDrops, hunt.rogueStow = {}, {}, nil, nil
+        hunt.savedBags = {}
         if hunt.containerWork and not hunt.containerWork.waiting then hunt.containerWork = nil end
         hunt.strippedItems = {}
     end
@@ -7207,6 +7687,7 @@ local function showStatusBox(grindCommand)
     rows[#rows + 1] = { "Profile", combatProfiles.describe(class, race, path) }
     local style = wsetStatus():gsub("^wset ", ""):gsub(" %-> ", " / ")
     rows[#rows + 1] = { "Attack style", style }
+    if active and hunt.styleFallback then rows[#rows + 1] = { "Temporary fallback", hunt.styleFallback.to, "yellow" } end
     if stance then
         local current, eligible = stance.status()
         rows[#rows + 1] = { "Stance eligible", eligible }
@@ -7255,6 +7736,8 @@ end
 function hunt.command(action, commandName)
     action = (action or ""):lower():match("^%s*(.-)%s*$"):gsub("%s+", " ")
     local grindCommand = commandName == "grindturning"
+    if action == "stats" and not grindCommand then return hunt.showStats() end
+    if action == "debug" and not grindCommand then return hunt.showDebug() end
     if action == "status" and packaged and packaged.statusBox then return showStatusBox(grindCommand) end
     if action == "" then
         action = hunt.running and hunt.grindTurning == grindCommand and "stop" or "start"
@@ -7278,7 +7761,7 @@ function hunt.command(action, commandName)
                 .. "Toggles: attack, group, loot coins, loot items, strip. Add on or off to set a toggle.\n"
                 .. "Use wset to select the attack style.", "GrindTurning")
         else
-            message("thehunt toggles the session. Explicit commands: start, stop, status, help.\n"
+            message("thehunt toggles the session. Explicit commands: start, stop, status, stats, debug, help.\n"
                 .. "Toggles: turn, walking, scout, rotate, monlimit, group, share, loot, loot coins, loot items, strip, healup, breakbags. Add on or off to set a toggle.\n"
                 .. "Use thehunt monlimit NUMBER to set the maximum living monsters.\n"
                 .. "Use thehunt stance auto|normal|aggressive|frenzied|careful|defensive. Short names work too.\n"
@@ -7511,7 +7994,7 @@ local ok, err = pcall(function()
                 hunt.lairLoot.rejectedClosed, hunt.lairLoot.retired = nil, nil
             end
             local work = hunt.containerWork
-            if work and (work.stowDagger or work.stowLocked or work.packItem or work.lairRotate or work.lairProbe or work.lairAdopt
+            if work and (work.lair or work.stowDagger or work.stowLocked or work.packItem or work.lairRotate or work.lairProbe or work.lairAdopt
                 or work.lairInventory or work.stage == "inspect bag") then
                 work.daggerInterleaved = true
             end
@@ -7562,6 +8045,7 @@ local ok, err = pcall(function()
         syncWset()
         if hunt.running then
             local data = vitals()
+            hunt.sampleSession(getEpoch())
             local pending = hunt.pendingRecovery
             local hp = tonumber(data.hp)
             if pending and pending.kind == "lay hands" and hp then
@@ -7572,6 +8056,7 @@ local ok, err = pcall(function()
             local position = tonumber(data.position)
             if position ~= nil and position ~= hunt.lastPosition then
                 hunt.lastPosition = position
+                if position == 0 or position == 2 then hunt.confirmPosition(position == 0 and "stand" or "sit") end
                 if position == 0 then
                     standing, sitting, hunt.lyingDown, hunt.knockedDown = true, false, false, false
                     if hunt.lastAction == "stand" then releaseActionDelay() end

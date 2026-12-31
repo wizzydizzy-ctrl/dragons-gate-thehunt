@@ -1,0 +1,32 @@
+"""Exercise the assembled package with simulated Mudlet and game events."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
+from zipfile import ZipFile
+
+CASES = "rank posture dragon heart stats packing retry bags reserve limits nest".split()
+
+
+def main(archive):
+    with ZipFile(archive) as package:
+        root = ElementTree.fromstring(package.read("TheHunt.xml"))
+        script = root.findtext(".//Script/script")
+        if not script:
+            raise ValueError("Missing TheHunt script")
+    with TemporaryDirectory() as work:
+        runtime = Path(work) / "TheHunt.lua"
+        runtime.write_text(script, encoding="utf-8")
+        for case in CASES:
+            profile = Path(work) / case
+            (profile / "DragonGateCombat" / "TheHunt").mkdir(parents=True)
+            subprocess.run(
+                [os.environ.get("LUA", "lua"), Path(__file__).with_name("replay.lua"),
+                 runtime, profile, case], check=True,
+            )
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

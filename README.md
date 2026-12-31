@@ -32,13 +32,28 @@ thehunt
 thehunt start
 thehunt stop
 thehunt status
+thehunt stats
+thehunt debug
 thehunt help
 thehunt check
 thehunt update
 thehunt rollback
 ```
 
+## Checking a hunt
+
+- `thehunt status` shows settings and current activity. The short form `thehunt stat` still works.
+- `thehunt debug` shows the target, last command, what the script is waiting for, time remaining when known, pending loot, and the most recent recovery attempt.
+- `thehunt stats` shows the latest session, including after stopping. Starting a new hunt resets the totals. Kills count deaths seen in the room, so a teammate's kill can count. HP regained includes natural recovery. Skill uses come from decreases in the HUD's remaining uses at the same skill level.
+
+Estimated profit per hour uses the change in your coin balance plus the estimated resale value of retained pickups, divided by elapsed hours. If no balance is available, the estimate uses collected coins. Known items use half the catalog price. Unpriced items are counted separately. Actual sale prices and haggling can change the result.
+
 ## What it does
+
+- Checks fresh HUD rank information before the first short-range attack. When the target's position is known, it can advance or retreat before swinging. Stale information is ignored.
+- Waits for confirmation before repeating sit or stand. A rejected cast can release the estimated wait early while any remaining game delay still applies. If the game rejects an attack style, TheHunt can switch to a usable attack for the hunt.
+- Accounts for the fatigue needed for Vigor before turning, clawing or casting an attack spell. When a Heart Cleric is too tired for Lay Hands, TheHunt waits for enough fatigue or uses available recovery before trying again.
+- With stripping and pickup enabled, secures drops during combat and saves routine packing for after the fight. At 24 occupied slots it can pack sooner to keep one slot free. Confirmed pickups and transfers update the inventory count so the script can skip redundant checks.
 
 - Identifies supported monsters from room descriptions, targets them, and attacks with your selected style. Clerics can turn undead before attacking when they have at least 6 fatigue. Recovery depends on race, class, and available spells.
 - First-stage dragons use prepared attack spells when unarmed in automatic mode. Weapon mode also falls back to spells when the weapon is removed. TheHunt waits if it cannot find a usable spell. Ready a weapon to return to weapon attacks, or choose a different attack style with `wset`.
@@ -62,7 +77,7 @@ thehunt rollback
 - From 8:00 PM until 6:00 AM game time, characters without night vision switch to normal walking and skip chases. At 6:00 AM, scouting resumes if `thehunt scout` was enabled. Dragons, Leuians, and Hithuals can keep scouting overnight. TheHunt reads the time shown on DGHUD's game clock when available and uses the game's nightfall and daybreak announcements otherwise.
 - At startup, Monitanian Fighters practicing with a weapon check game time. In daylight, they stow a readied light in their backpack and wear a usable shield from carried inventory or the backpack. The swap waits for each equipment confirmation. In dark rooms, AutoLight can put the light back on when needed.
 - Respects other players in the room through its group and sharing settings. It can pause combat around other players and pass through when walking is enabled. It tracks players passing through and refreshes the room when a player from the last room listing leaves. It skips monsters it sees running in from another room, so it can continue past a fleeing mob or fight a target already there.
-- Retries an incomplete room view once. If it still cannot confirm the room, `thehunt status` identifies the wait. A new `look` or room entry can resume the hunt.
+- After a missed reply, checks the room, inventory or posture and retries safe actions once. If the retry fails, the hunt stops and explains why. It stops immediately on an unconfirmed drop, break or discard. Check `thehunt debug` before restarting.
 - A grouped Heart Cleric checks sooner when a teammate joins or takes a heavy hit. Checks are spaced out when the group is stable, and a check still runs when the fight ends.
 - Fighters defend when monsters advance on or attack a confirmed groupmate. If several need help, TheHunt uses known HP or a brief diagnosis to prioritize the weakest.
 - `thehunt monlimit on` enables a monster-count limit in any hunting area. Set the maximum with `thehunt monlimit 3`, for example. With that setting, four or more living monsters trigger enabled corpse stripping and loot pickup, then a retreat to a clear room to heal above 85% HP. Corpses, collared pets, and Mercenary instructors are excluded from the count. The count and toggle are saved by race and class. The toggle starts off, with a saved default count of three.
@@ -115,6 +130,9 @@ With [Dragon’s Gate Core](https://github.com/wizzydizzy-ctrl/dragons-gate-core
 
 ```bash
 python3 build.py TheHunt 0.1.0 --output dist
+python3 tests/run.py dist/TheHunt.mpackage
 ```
+
+The tests require Lua on your path and run against a simulated Mudlet profile. Set `LUA` to choose another Lua executable.
 
 Attach both `.mpackage` files and `manifest.json` to the GitHub Release with tag `v0.1.0`.

@@ -249,7 +249,7 @@ end
 
 local switches = "on off"
 local loot = { "coins items on off", { coins = switches, items = switches } }
-local commands = "start stop status/stats help check update rollback wset turn walking/walk scout rotate monlimit group "
+local commands = "start stop status/stat stats debug help check update rollback wset turn walking/walk scout rotate monlimit group "
     .. "share loot/looting coins items strip/stripping healup breakbags stance area targets healer"
 local arguments = {
     start = "all", loot = loot, wset = styles, stance = "auto normal aggressive frenzied careful defensive",
@@ -282,7 +282,8 @@ function package.run(action, aliasName)
     if name == "GrindShield" then return engine.command(action) end
     local loaded = loadSettings()
     engine.command(action, aliasName == "cemhunt" and "cemhunt" or command)
-    if loaded and action ~= "" and action ~= "status" and action ~= "help" and action ~= "start" and action ~= "stop" then
+    if loaded and action ~= "" and action ~= "status" and action ~= "stats" and action ~= "debug"
+        and action ~= "help" and action ~= "start" and action ~= "stop" then
         saveSettings()
     end
 end
