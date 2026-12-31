@@ -1557,8 +1557,10 @@ local function oakTargetPriority(keyword)
     return keyword == "ork" and 1 or 2
 end
 
-function hunt.isOakEagle(name, keyword)
-    return keyword == "eagle" or name:match("%f[%a]eagle$") ~= nil
+function hunt.skipOakMob(name)
+    local keyword = monsterKeywords[name]
+    return keyword == "eagle" or keyword == "shade"
+        or name:match("%f[%a]eagle$") ~= nil or name:match("%f[%a]shade$") ~= nil
 end
 
 local function parseMobList(list)
@@ -1575,7 +1577,7 @@ local function parseMobList(list)
             local petKeyword = monsterKeywords[name] or keyword
             if petKeyword then petKeywords[petKeyword] = true else unknownPet = true end
             for word in name:gmatch("[a-z0-9'-]+") do petKeywords[word] = true end
-        elseif name ~= "mercenary instructor" and not (oakPriority and hunt.isOakEagle(name, keyword)) then
+        elseif name ~= "mercenary instructor" and not (oakPriority and hunt.skipOakMob(name)) then
             if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then hunt.skeletonRoom = true end
             if not entry.corpse then
                 hunt.livingMobCount = hunt.livingMobCount + 1
@@ -1866,7 +1868,7 @@ local function handleFlee(line)
     local leaving = subject or wandered or text:match("^the (.+) turns and runs out via .+!$")
     if leaving and not hunt.grindTurning and hunt.isOakRoom(hunt.roomTitle) then
         local name = leaving:gsub("^%d+%a+ ", "")
-        if hunt.isOakEagle(name, monsterKeywords[name]) then return false end
+        if hunt.skipOakMob(name) then return false end
     end
     if leaving and hunt.forgetRunIn(leaving) then
         refreshTarget()
@@ -2351,14 +2353,14 @@ function hunt.scoutRoomCount(list, limit, oakRoom)
             pets[entry.keyword or entry.name] = true
             for word in entry.name:gmatch("[a-z0-9'-]+") do pets[word] = true end
         elseif not entry.corpse and entry.name ~= "mercenary instructor"
-            and not (oakRoom and hunt.isOakEagle(entry.name, entry.keyword)) then
+            and not (oakRoom and hunt.skipOakMob(entry.name)) then
             living = living + 1
         end
     end
     if living > limit then return nil, nil, true end
     for _, entry in ipairs(entries) do
         if entry.keyword and not entry.pet and not entry.corpse and entry.name ~= "mercenary instructor"
-            and not (oakRoom and hunt.isOakEagle(entry.name, entry.keyword))
+            and not (oakRoom and hunt.skipOakMob(entry.name))
             and targetAllowed(classifiedUndead(entry.name, entry.keyword)) then
             local overlapsPet = false
             for word in pairs(pets) do
@@ -2424,7 +2426,7 @@ function hunt.readScout(line)
                 if scan.pursuit.retried or scan.pursuit.returning then
                     local oakRoom = hunt.isOakRoom(view.title)
                     for _, mob in ipairs(roomMobEntries(view.mobs or "") or {}) do
-                        if not mob.pet and not mob.corpse and not (oakRoom and hunt.isOakEagle(mob.name, mob.keyword))
+                        if not mob.pet and not mob.corpse and not (oakRoom and hunt.skipOakMob(mob.name))
                             and ((scan.pursuit.returning and mob.keyword
                             and targetAllowed(classifiedUndead(mob.name, mob.keyword))) or mob.name == scan.pursuit.description) then
                             entry.pursuedPresent = true
@@ -3582,12 +3584,18 @@ local function observeDefense(line, now)
 
     local advancing, name = line:match("^The (.+) advances towards? (" .. characterWord .. ")[.!]$")
     local attack
+    local attacker = advancing
     if not advancing then
         attack, name = line:match("^The (.+) at (" .. characterWord .. ")!$")
         if not attack then return end
         attack = attack:lower()
         local verb = attack:match(" (%a+) with .+$") or attack:match(" (swings) .+$") or attack:match(" (%a+)$")
         if verb ~= "swings" and not defendingVerbs[verb] then return end
+        attacker = attack:match("^(.-) " .. verb .. "%f[%A]")
+    end
+    if attacker and hunt.isOakRoom(hunt.roomTitle) then
+        attacker = attacker:lower():gsub("^%d+%a+ ", "")
+        if hunt.skipOakMob(attacker) then return end
     end
     local member = normalized(name)
     if not hunt.partyMember(currentParty(), member) or currentClass(hunt.character) ~= "fighter" then return end
@@ -4588,7 +4596,8 @@ local function onOutput(line)
         end
 
         local runner = line:lower():match("^an? (.-) runs in from the .+!$")
-        if runner and hunt.isOakRoom(hunt.roomTitle) and hunt.isOakEagle(runner, monsterKeywords[runner]) then return end
+        local arrival = runner or line:lower():match("^an? (.-) enters, following .+%.$")
+        if arrival and hunt.isOakRoom(hunt.roomTitle) and hunt.skipOakMob(arrival) then return end
         local pursuit = hunt.pursuit
         local ourTarget = pursuit and pursuit.destination == hunt.room and pursuit.description == runner
         if hunt.inScope and runner and monsterKeywords[runner] and not ourTarget then

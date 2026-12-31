@@ -14,6 +14,8 @@ return {
     ["ork warrior"] = "warrior",
     ["cave rat"] = "rat",
     eagle = "eagle",
+    shade = "shade",
+    ["lesser shade"] = "shade",
     rogue = "rogue",
     skeleton = "skeleton",
     zombie = "zombie",
