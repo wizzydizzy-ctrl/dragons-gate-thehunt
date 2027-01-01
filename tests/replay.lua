@@ -1505,7 +1505,7 @@ elseif arg[3]=="longspear" or arg[3]=="chestcoins" or arg[3]=="lockedchest" or a
  assert(#p.pending==0 and engine.running and not engine.containerWork)
  assert(not table.concat(sent,","):match("backpack"))
  view(mob);nextCommand("punch golem")
-elseif arg[3]=="sackfull" or arg[3]=="checkweight" or arg[3]=="checknest" or arg[3]=="loadchoice" or arg[3]=="nofit"
+elseif arg[3]=="sackfull" or arg[3]=="weightlimit" or arg[3]=="checkweight" or arg[3]=="checknest" or arg[3]=="loadchoice" or arg[3]=="nofit"
     or arg[3]=="carryall" or arg[3]=="inspectfail" or arg[3]=="barrel" or arg[3]=="usecalfhide" then
  snapshot.stale=true
  start("brawl")
@@ -1560,6 +1560,27 @@ elseif arg[3]=="sackfull" or arg[3]=="checkweight" or arg[3]=="checknest" or arg
   inside("pouch",pouch,"a worn leather money belt")
   put("helm",helm,"pouch",pouch)
   assert(p.bagCounts[box]==2 and not p.retired[sack])
+ elseif which=="weightlimit" then
+  report({open(carry,32.5),loose(mace),loose("bronze rapier"),
+      "Some light antique bronze battle-plating [30.0 lbs]","A "..helm.." [0.5 lb]"})
+  inside("carry",carry,"a marble")
+  nextCommand("put flanged in carry")
+  line("You expend 1 fatigue keeping up the dragon vigor on yourself.")
+  line("You feel invigorated!")
+  heavy()
+  -- Skip both the equal-weight rapier and heavier armor. Still try a light helm.
+  put("helm",helm,"carry",carry)
+  assert(#p.pending==3 and not engine.planPacking(p))
+  assert(p.inventory[4].rejectedWeight==2.5)
+  -- A different open container can take the heavier items immediately.
+  p.inventory[#p.inventory+1]={bag=box,name=box,carried=true,keyword="box",state="open",weight=5.5,quantity=1}
+  inside("box",box,"a marble")
+  nextCommand("put carry in box");heavy()
+  assert(p.inventory[#p.inventory].rejectedWeight==33)
+  inside("carry",carry,"a marble and a "..helm)
+  put("flanged",mace,"box",box)
+  put("rapier","bronze rapier","box",box)
+  put("battle-plating","light antique bronze battle-plating","box",box)
  elseif which=="checkweight" then
   report({open(bag,23.1),open(pouch,19.1),open(chest,7.5),open("scuffed steelwood box",5.1),
       open(box,5.5),open(small,1.1),loose(mace)})

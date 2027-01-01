@@ -3083,6 +3083,14 @@ function hunt.checkFailedFit(p, work, source, full, heavy, tooSmall)
     p.recheck = p.recheck or {}
     local _, keyword = containerInfo(work.name)
     local hard = hunt.rigidLoot(keyword)
+    -- Only learn from an explicit weight reply and one known source item.
+    -- Keep the bound on this inventory row, so a fresh scan clears it.
+    local row = work.packRow
+    local weight = row and row.quantity == 1 and row.weight or (work.previous and work.previous.weight)
+    if heavy and weight and weight > 0 and work.destinationRow then
+        local dest = work.destinationRow
+        dest.rejectedWeight = math.min(dest.rejectedWeight or weight, weight)
+    end
     if full and not heavy and not tooSmall then p.retired[work.name] = true end
     if heavy and not hard and work.packItem and ((p.bagCounts or {})[work.name] or 0) > 0 then
         p.heavyBags = p.heavyBags or {}
@@ -3123,7 +3131,7 @@ function hunt.packChoices(p)
                 local hard = hunt.rigidLoot(row.keyword)
                 local bag = {name=row.bag, keyword=row.keyword, selector=selector, hard=hard,
                     count=p.bagCounts[row.bag], full=p.retired[row.bag], weight=row.weight,
-                    heavy=p.heavyBags and p.heavyBags[row.bag]}
+                    heavy=p.heavyBags and p.heavyBags[row.bag], row=row}
                 local list = row.state == "open" and bags or closed
                 list[#list+1] = bag
             end
@@ -3155,11 +3163,12 @@ function hunt.planPacking(p)
         p.active, p.itemCount = b.name, b.count
         if b.count == nil then return inspect(b) end
     end
-    local function destination(source, nesting, hard, preferred)
+    local function destination(source, nesting, hard, weight, preferred)
         local rejected = p.rejectedNests[source] or {}
         local fits = hunt.packFits[source]
         local function eligible(b)
             if b.hard ~= hard or b.full or b.count == false or rejected[b.name] or (fits and fits[b.name] == false) then return false end
+            if weight and b.row.rejectedWeight and weight >= b.row.rejectedWeight then return false end
             if p.waterBarrels and p.waterBarrels[b.name] then return false end
             if preferred == "spear" and b.keyword ~= "chest" and b.keyword ~= "coffer" then return false end
             return not nesting or hunt.nestAllowed(source,b.name)
@@ -3200,9 +3209,9 @@ function hunt.planPacking(p)
                 and (b.full or b.heavy or not fullOnly)
                 and (not source or (tonumber(b.count) or 0) > (tonumber(source.count) or 0)) then
                 local hardFirst = b.full or b.heavy or (p.bulky and p.bulky[b.name]) or false
-                local dest, open = destination(b.name,true,hardFirst)
+                local dest, open = destination(b.name,true,hardFirst,b.weight)
                 if not dest or open then
-                    local spare, closedSpare = destination(b.name,true,not hardFirst)
+                    local spare, closedSpare = destination(b.name,true,not hardFirst,b.weight)
                     if not dest or (spare and not closedSpare) then dest, open = spare, closedSpare end
                 end
                 if dest then source, target, needsOpen = b, dest, open end
@@ -3211,7 +3220,8 @@ function hunt.planPacking(p)
         if not source then return end
         if needsOpen then return openBag(target) end
         if target.count == nil then return inspect(target) end
-        return { name=target.name, selector=target.selector, previous={name=source.name},
+        return { name=target.name, selector=target.selector, previous={name=source.name, weight=source.weight},
+            destinationRow=target.row,
             previousSelector=source.selector, nest=true, lairRotate=true, stage="nest" }
     end
     local work = nest(true)
@@ -3224,17 +3234,18 @@ function hunt.planPacking(p)
         if not selector then table.remove(p.pending,i)
         else
             local b, open
+            local weight = row.quantity == 1 and row.weight
             if item.name == "two-handed longspear" then
-                b, open = destination(item.name,false,true,"spear")
+                b, open = destination(item.name,false,true,weight,"spear")
             elseif p.bulky and p.bulky[item.name] then
-                b, open = destination(item.name,false,true)
+                b, open = destination(item.name,false,true,weight)
             end
-            if not b then b, open = destination(item.name,false,false) end
-            if not b then b, open = destination(item.name,false,true) end
+            if not b then b, open = destination(item.name,false,false,weight) end
+            if not b then b, open = destination(item.name,false,true,weight) end
             if b then
                 if open then return openBag(b) end
                 return selectBag(b) or { name=b.name, packItem=item, nest=true, stage="pack item",
-                    selector=b.selector, daggerSelector=selector, packWord=word, packRow=row }
+                    selector=b.selector, daggerSelector=selector, packWord=word, packRow=row, destinationRow=b.row }
             end
             i = i + 1
         end
