@@ -141,6 +141,7 @@ TheHunt skips collared pets, ambiguous pet targets and Mercenary instructors. It
 | Command | Effect |
 | --- | --- |
 | `thehunt group` | Toggles combat with confirmed groupmates. Use the game command `show follow` to refresh the group. TheHunt collects enabled drops between targets and waits for seated members before moving. |
+| `thehunt crowd` / `thehunt crowd on` / `thehunt crowd off` | Toggle retreat at five or more living monsters when leading a group without a healer. Defaults to off. An enabled `monlimit` takes priority. |
 | `thehunt healer Kiki` | Identifies a group healer whose title hides the class. Replace Kiki with their name. `thehunt healer off` clears it and `thehunt healer` shows it. |
 | `thehunt share Kiki` | Allows one named player in your current room until you leave or stop. Use after starting. |
 | `thehunt share on` / `off` | Allows anyone present or restores the normal player checks. Sharing resets off at the next fresh start. |

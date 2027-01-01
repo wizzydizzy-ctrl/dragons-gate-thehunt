@@ -13,7 +13,7 @@
 -- thehunt turn        Toggle Turn Undead. Add on or off to set it explicitly.
 -- thehunt group       Toggle combat with confirmed groupmates present. Defaults to on.
 -- Collect enabled loot before attacking the next mob, including in groups.
--- Back out of rooms with four or more living mobs when grouped without a healer.
+-- thehunt crowd       Toggle retreat at 5+ living mobs when leading without a healer. Defaults to off.
 -- Auto-walk and pursuit wait while a groupmate in the room is seated or resting.
 -- In a clear room, rest with your leader or followers. Stand at full HP or when they stand.
 -- Fighters defend confirmed groupmates when a monster attacks them.
@@ -111,6 +111,7 @@ local hunt = { events = {}, paused = {}, wsetMode = savedWset, wsetWeaponType = 
     grindGroupEnabled = previousHunt and previousHunt.grindGroupEnabled == true or false,
     monLimitEnabled = previousHunt and previousHunt.monLimitEnabled == true or false,
     monLimit = previousHunt and previousHunt.monLimit or 3,
+    crowdEnabled = false,
     huntStance = previousHunt and previousHunt.huntStance or "auto",
     weaponRotationEnabled = previousHunt and previousHunt.weaponRotationEnabled,
     scoutEnabled = previousHunt and previousHunt.scoutEnabled == true or false,
@@ -137,6 +138,7 @@ local settings = {
     resumeAt = 0.80,
     emptyRoomGoal = 0.85,
     retreatAtHP = 50,
+    crowdRetreatAt = 5,
     fightWhileRecoveringAbove = 0.50,
     clearRoomFatigue = 20,
     combatFatigue = 5,
@@ -2656,6 +2658,12 @@ function hunt.readScout(line)
         or line:match("^%a.- just went ") or line:match("^%[[%d.]+ sec%. delay%]$"))
 end
 
+function hunt.groupCrowdApplies(groupmates, healer)
+    if not hunt.crowdEnabled or hunt.monLimitEnabled or hunt.grindTurning or hunt.canTurn or healer then return false end
+    local party = currentParty()
+    return party and not party.leader and groupmates and next(groupmates) ~= nil
+end
+
 function hunt.scoutDirection(now)
     local scan = hunt.scoutScan
     if scan then
@@ -2743,9 +2751,7 @@ function hunt.scoutDirection(now)
     end
     local limit = hunt.monLimit
     local _, groupmates, healer = roomOccupied()
-    if not hunt.monLimitEnabled and groupmates and next(groupmates) and not healer and not hunt.canTurn then
-        limit = math.min(limit, 3)
-    end
+    if hunt.groupCrowdApplies(groupmates, healer) then limit = math.min(limit, settings.crowdRetreatAt - 1) end
     hunt.startScout(choices, now, limit)
 end
 
@@ -7277,8 +7283,8 @@ local function tick()
         end
         return
     end
-    if not hunt.grindTurning and not following and hunt.inScope and not hunt.needsLook and not hunt.lookDeadline
-        and not hunt.monLimitEnabled and withGroup and not hunt.canTurn and not groupHealerPresent and hunt.livingMobCount > 3 then
+    if hunt.inScope and not hunt.needsLook and not hunt.lookDeadline and not hunt.readingRoom
+        and hunt.livingMobCount >= settings.crowdRetreatAt and hunt.groupCrowdApplies(groupmates, groupHealerPresent) then
         backOutOfCrowd()
         return
     end
@@ -7858,6 +7864,20 @@ local huntToggles = {
         end,
     },
     group = { field = "groupEnabled", status = groupStatus },
+    crowd = {
+        field = "crowdEnabled",
+        status = function()
+            return ("Group retreat %s (%d+ living mobs without a healer)."):format(
+                hunt.crowdEnabled and "on" or "off", settings.crowdRetreatAt)
+        end,
+        changed = function(enabled)
+            if not enabled and hunt.crowdEscape then
+                hunt.crowdEscape = nil
+                if not hunt.lowHealthRetreat then hunt.escapeTried = {} end
+            end
+            if hunt.scoutScan and not hunt.scoutScan.pursuit then hunt.scoutScan.discard = true end
+        end,
+    },
     healup = {
         field = "healUpEnabled",
         status = function() return hunt.healUpEnabled and "Heal up to 85% on." or "Heal up to 85% off." end,
@@ -8021,6 +8041,7 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Weapon rotation", rotating }
         rows[#rows + 1] = { "Turn Undead", class == "cleric" and hunt.turnEnabled == true }
         rows[#rows + 1] = { "Group combat", hunt.groupEnabled }
+        rows[#rows + 1] = { ("Group retreat (%d+)"):format(settings.crowdRetreatAt), hunt.crowdEnabled }
         rows[#rows + 1] = { "Room sharing", hunt.shareAll or hunt.sharedRoom ~= nil }
         rows[#rows + 1] = { "Monster limit", hunt.monLimitEnabled }
         rows[#rows + 1] = { "Max living monsters", hunt.monLimit }
@@ -8074,8 +8095,9 @@ function hunt.command(action, commandName)
                 .. "Use wset to select the attack style.", "GrindTurning")
         else
             message("thehunt toggles the session. Explicit commands: start, stop, status, stats, debug, help.\n"
-                .. "Toggles: turn, walking, scout, rotate, monlimit, group, share, loot, loot coins, loot items, strip, healup, breakbags. Add on or off to set a toggle.\n"
+                .. "Toggles: turn, walking, scout, rotate, monlimit, group, crowd, share, loot, loot coins, loot items, strip, healup, breakbags. Add on or off to set a toggle.\n"
                 .. "Use thehunt vigor NUMBER|auto|on|off|status for your own Vigor. A bare vigor toggles it.\n"
+                .. "Use thehunt crowd [on|off] for group retreat at 5+ living mobs without a healer. Defaults off. Monlimit takes precedence.\n"
                 .. "Use thehunt monlimit NUMBER to set the maximum living monsters.\n"
                 .. "Use thehunt stance auto|normal|aggressive|frenzied|careful|defensive. Short names work too.\n"
                 .. "Use thehunt area lair|oak|any|auto to choose a patrol area.\n"
@@ -8103,7 +8125,7 @@ function hunt.command(action, commandName)
         message(grindCommand and (toggles.coins.status() .. "\n" .. toggles.items.status()) or huntLootStatus(),
             grindCommand and "GrindTurning" or "TheHunt")
     elseif (grindCommand and action ~= "status" and action ~= "stop" and command ~= "share" and not validToggle)
-        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "monlimit" or command == "area" or command == "rotate" or command == "scout")) then
+        or (hunt.grindTurning and (command == "turn" or command == "walking" or command == "walk" or command == "targets" or command == "monlimit" or command == "crowd" or command == "area" or command == "rotate" or command == "scout")) then
         message("Use grindturning start, stop, status, attack, group, share, loot coins, loot items, or strip. Use wset to select the attack style.")
     elseif validToggle then
         if not toggle.available or toggle.available() then
@@ -8205,6 +8227,7 @@ function hunt.command(action, commandName)
         else
             lines[#lines + 1] = huntLootStatus()
             lines[#lines + 1] = huntToggles.monlimit.status()
+            lines[#lines + 1] = huntToggles.crowd.status()
             lines[#lines + 1] = huntToggles.rotate.status()
             if hunt.namedHealer then lines[#lines + 1] = "Designated group healer: " .. hunt.namedHealer .. "." end
             local resting = seatedGroupmate()
@@ -8222,7 +8245,7 @@ function hunt.command(action, commandName)
         lines[#lines + 1] = "Profile: " .. combatProfiles.describe(class, race, path) .. "."
         message(table.concat(lines, "\n"))
     else
-        message("Use thehunt start, status, stop, turn, walking, scout, rotate, monlimit, group, healer, share, loot, loot coins, loot items, strip, healup, or targets undead|living|both. Add on or off to set a switch explicitly.")
+        message("Use thehunt start, status, stop, turn, walking, scout, rotate, monlimit, group, crowd, healer, share, loot, loot coins, loot items, strip, healup, or targets undead|living|both. Add on or off to set a switch explicitly.")
     end
 end
 

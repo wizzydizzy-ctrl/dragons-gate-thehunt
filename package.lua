@@ -113,7 +113,9 @@ local savedFields = {
     grindGroupEnabled = "boolean", grindAttackEnabled = "boolean",
     grindStripEnabled = "boolean", grindCoinsEnabled = "boolean", grindItemsEnabled = "boolean",
 }
-if name == "TheHunt" then savedFields.walkPreference = "boolean" end
+if name == "TheHunt" then
+    savedFields.walkPreference, savedFields.crowdEnabled = "boolean", "boolean"
+end
 local defaults = {}
 local settingsKey
 
@@ -265,13 +267,13 @@ end
 
 local switches = "on off"
 local loot = { "coins items on off", { coins = switches, items = switches } }
-local commands = "start stop status/stat stats debug help check update rollback wset turn walking/walk scout rotate monlimit group "
+local commands = "start stop status/stat stats debug help check update rollback wset turn walking/walk scout rotate monlimit group crowd "
     .. "share loot/looting coins items strip/stripping healup breakbags stance area targets healer vigor"
 local arguments = {
     vigor = "auto on off status/stat/stats", start = "all", loot = loot, wset = styles, stance = "auto normal aggressive frenzied careful defensive",
     area = "auto any oak lair", targets = "undead living/non-undead both",
     turn = switches, walking = switches, scout = switches, rotate = switches, monlimit = switches,
-    group = switches, share = "on off status/stats", healer = "off",
+    group = switches, crowd = switches, share = "on off status/stats", healer = "off",
     coins = switches, items = switches, strip = switches, healup = switches, breakbags = switches,
 }
 
