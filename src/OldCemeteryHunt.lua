@@ -47,7 +47,8 @@
 -- Above 90%, restore the previous style. Remove the weapon for claws.
 -- Follow a fleeing target before routine health recovery if no other mobs remain.
 -- Clerics may use healing and vigor magic. Dragons may use Dragon Vigor.
--- Skip rooms with players outside your group. Use show follow to identify existing followers.
+-- Confirm missing group information with show follow before passing a player.
+-- Emergency escape still works with walking off. Recover in the first mob-free room, even with other players.
 -- On a combat rank error, use tac for a single mob. Otherwise try retreat first.
 -- wset auto follows GMCP weapon readiness. Explicit styles such as bite override auto.
 -- With wset spells, use the highest estimated DPS and break ties by fatigue cost.
@@ -1034,11 +1035,16 @@ local function observeParty(line)
     local party = currentParty()
     if not party then return end
 
+    if line == "You are not in a group." or line:match("^Your group has %d+ people!$") then
+        hunt.rosterDeadline = nil
+    end
     local leader = line:match("^You follow (" .. characterWord .. ")%.$")
+        or line:match("^You are following (" .. characterWord .. ")%.$")
         or line:match("^You follow (" .. characterWord .. ") .+%.%.%.$")
         or line:match("^You are already following (" .. characterWord .. ")%.$")
     if leader and not leader:match("^%u") then leader = nil end
     if leader then
+        hunt.rosterDeadline = nil
         leader = normalized(leader)
         if party.leader ~= leader then party.leader, party.followers = leader, {} end
         return
@@ -1049,7 +1055,11 @@ local function observeParty(line)
     if followed and (normalized(followed) == party.leader or normalized(followed) == party.character) then
         follower = otherFollower
     end
-    if follower then party.followers[normalized(follower)] = true; return end
+    if follower then
+        party.followers[normalized(follower)] = true
+        hunt.rosterDeadline = nil
+        return
+    end
 
     local removed = line:match("^(" .. characterWord .. ") leaves your group%.$")
         or line:match("^(" .. characterWord .. ") leaves the group%.$")
@@ -1626,6 +1636,7 @@ local function onRoomTitle(title)
     hunt.roomReadDeadline = getEpoch() + settings.roomReplyTimeout
     if hunt.roomReadFailed then hunt.roomReadFailed, hunt.roomReadRetried = nil, nil end
     hunt.liveCounts, hunt.livingMobCount, hunt.hasPet = {}, 0, false
+    hunt.recoveryMobPresent = false
     hunt.retryTargetAt = nil
     setTarget(nil)
 end
@@ -1736,6 +1747,10 @@ local function parseMobList(list)
     local unknownPet = false
     for _, entry in ipairs(found) do
         local name, keyword = entry.name, entry.keyword
+        -- A living mob can still interfere with recovery when an area rule excludes it from combat.
+        if not entry.corpse and not entry.pet and name ~= "mercenary instructor" then
+            hunt.recoveryMobPresent = true
+        end
         if entry.pet then
             hunt.hasPet = true
             local petKeyword = monsterKeywords[name] or keyword
@@ -2074,7 +2089,7 @@ local function handleFlee(line)
         and keyword and targetAllowed(classifiedUndead(description, keyword))
         and not hunt.runInSlots[combatantIdentity(subject)] and not hunt.aggressionBlocked[combatantIdentity(subject)])
     if not eligible or (not hunt.target and hunt.grindTurning) then return false end
-    if not hunt.grindTurning and hunt.room and opposites[direction] and not hunt.cavernReturn then
+    if hunt.walk and not hunt.grindTurning and hunt.room and opposites[direction] and not hunt.cavernReturn then
         local south = hunt.blockedExit(hunt.room, direction)
         if not south or (hunt.crystalCavern(hunt.roomTitle, hunt.room) and not hunt.skipAreaMob(description, false, true)) then
             hunt.pursuit = hunt.pursuit or { description = description, direction = direction, origin = hunt.room,
@@ -5923,6 +5938,7 @@ end
 local ensureRighteousGlobe
 
 local function move(direction, kind, scoutPassingThrough)
+    if not hunt.walk and not (kind == "escape" and hunt.lowHealthRetreat and not hunt.lowHealthRetreat.monLimit) then return end
     -- A queued scout or chase can outlive the view that supplied its exits.
     local southChase = kind == "chase" and hunt.pursuit and hunt.pursuit.cavernSouth and hunt.pursuit.departed
         and hunt.room == 10656 and roomId() == 10656 and hunt.southExit
@@ -6675,7 +6691,7 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
         hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
         return false
     end
-    if hunt.target and health > settings.fightWhileRecoveringAbove and not overMonsterLimit
+    if hunt.target and hp > settings.retreatAtHP and health > settings.fightWhileRecoveringAbove and not overMonsterLimit
         and (not retreat.monLimit or retreat.reachedClearRoom)
         and not occupied and hunt.huntingRoomAllowed(hunt.roomTitle) then
         hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
@@ -6684,7 +6700,8 @@ function hunt.retreatForHealth(name, hp, hpMax, fatigue, now, occupied, overMons
         return false
     end
 
-    if hunt.roomClear and not occupied then
+    -- Room sharing restricts fighting and looting. A player alone does not block self-care.
+    if hunt.roomClear and not hunt.recoveryMobPresent and not hunt.roomObscured then
         retreat.reachedClearRoom = true
         if health > settings.emptyRoomGoal then
             if treatAfterCombat(name, false, fatigue) then return true end
@@ -7039,13 +7056,22 @@ local function tick()
         local _, class, _, path = characterProfile(normalized(name))
         if class == "cleric" and path == "cleric/heart" then hunt.startHeartRecovery() end
     end
+    -- Clear stale routes on walk off, including routes restored by an update.
+    -- Low HP takes precedence over a crowd retreat already in progress.
+    if hunt.lowHealthRetreat and hunt.lowHealthRetreat.monLimit and (not hunt.walk or hp <= settings.retreatAtHP) then
+        hunt.lowHealthRetreat, hunt.escapeTried = nil, {}
+    end
+    if not hunt.walk then
+        hunt.pursuit, hunt.cavernReturn, hunt.crowdEscape = nil, nil, nil
+        if next(hunt.chaseReturns) then hunt.chaseReturns = {} end
+    end
     if not hunt.grindTurning and hunt.inScope and not hunt.lowHealthRetreat and not hunt.heartRecovery
         and (hp <= settings.retreatAtHP or healingInterrupted) then
         hunt.lowHealthRetreat = { routes = {} }
         hunt.pursuit, hunt.recovering = nil, false
         hunt.rankRecovery, hunt.rangeCommand = nil, nil
         hunt.lootSwap, hunt.swapTarget = hunt.lootSwap and hunt.lootSwap.deadline and hunt.lootSwap or nil, nil
-        message(hp <= settings.retreatAtHP and ("HP at %d or less. Finishing enabled loot before leaving to heal."):format(settings.retreatAtHP)
+        message(hp <= settings.retreatAtHP and ("HP at %d or less. Emergency recovery in the first mob-free room, even with walking off."):format(settings.retreatAtHP)
             or "A hostile mob interrupted treatment at 50% HP or less. Finding a clear room to recover.")
     end
     local now = getEpoch()
@@ -7056,7 +7082,7 @@ local function tick()
         hunt.needsLook, hunt.lookAfter = true, now
     end
     local scan = hunt.scoutScan
-    if scan and (hunt.nightScoutPaused or hunt.heartRecovery) then scan.discard = true end
+    if scan and (not hunt.walk or hunt.nightScoutPaused or hunt.heartRecovery) then scan.discard = true end
     if scan and not scan.complete then
         if now < scan.deadline then return end
         hunt.scoutScan, hunt.scoutResyncAt = nil, now + settings.scoutDrainDelay
@@ -7244,6 +7270,18 @@ local function tick()
     if not withGroup and hunt.diagnosisRoster then hunt.diagnosisRoster, hunt.diagnosisJoinPending = nil, {} end
     local party = currentParty()
     local following = party and party.leader ~= nil
+    -- Group information may be missing after a reload. Ask once before walking past a
+    -- potential teammate. Never infer membership from a shared room or an unanswered query.
+    if occupied and hunt.groupEnabled and not hunt.grindTurning and party and not following
+        and not next(party.followers) and not hunt.readingRoom and not hunt.needsLook
+        and not hunt.lookDeadline and hunt.inScope and not hunt.lowHealthRetreat and not hunt.heartRecovery then
+        if hunt.rosterDeadline and now < hunt.rosterDeadline then return end
+        if not hunt.rosterChecked then
+            hunt.rosterChecked, hunt.rosterDeadline = true, now + settings.roomReplyTimeout
+            issue("show follow", settings.actionReplyDelay, "roster")
+            return
+        end
+    end
     if hunt.scoutPassingThrough and (not hunt.walk or not hunt.scoutEnabled) then hunt.scoutPassingThrough = nil end
     if hunt.scoutPassingThrough and not hunt.lowHealthRetreat and not following
         and hunt.inScope and not hunt.readingRoom and not hunt.needsLook and not hunt.roomObscured then
@@ -7256,7 +7294,7 @@ local function tick()
             return
         end
     end
-    local overMonsterLimit = not hunt.grindTurning and not following and hunt.monLimitEnabled
+    local overMonsterLimit = hunt.walk and not hunt.grindTurning and not following and hunt.monLimitEnabled
         and not occupied and hunt.inScope and not hunt.readingRoom and not hunt.needsLook
         and hunt.livingMobCount > hunt.monLimit
     if overMonsterLimit and not hunt.lowHealthRetreat then
@@ -7283,7 +7321,7 @@ local function tick()
         end
         return
     end
-    if hunt.inScope and not hunt.needsLook and not hunt.lookDeadline and not hunt.readingRoom
+    if hunt.walk and hunt.inScope and not hunt.needsLook and not hunt.lookDeadline and not hunt.readingRoom
         and hunt.livingMobCount >= settings.crowdRetreatAt and hunt.groupCrowdApplies(groupmates, groupHealerPresent) then
         backOutOfCrowd()
         return
@@ -7581,6 +7619,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.exhaustedRetry = nil
     hunt.engagedRoom, hunt.engagedIdentity, hunt.styleFallback = nil, nil, nil
     hunt.sharedRoom, hunt.shareAll = nil, false
+    hunt.rosterChecked, hunt.rosterDeadline = nil, nil
     hunt.allMobs = anyArea
     hunt.keepOakContainers = previous and previous.keepOakContainers or false
     hunt.oakPatrol = previous and previous.oakPatrol
@@ -7863,7 +7902,10 @@ local huntToggles = {
                 hunt.monLimitEnabled and "on" or "off", hunt.monLimit)
         end,
     },
-    group = { field = "groupEnabled", status = groupStatus },
+    group = {
+        field = "groupEnabled", status = groupStatus,
+        changed = function() hunt.rosterChecked, hunt.rosterDeadline = nil, nil end,
+    },
     crowd = {
         field = "crowdEnabled",
         status = function()
@@ -7966,7 +8008,8 @@ local function showStatusBox(grindCommand)
         state = "RUNNING"
         if hunt.lowHealthRetreat then
             state, detail = "RECOVERING", (hunt.lowHealthRetreat.monLimit and "Monster limit. " or "Low HP. ")
-                .. "Finding a clear room and healing above 85%."
+                .. (hunt.roomClear and not hunt.recoveryMobPresent and "Healing here to above 85%."
+                    or "Emergency movement to a mob-free room.")
         elseif hunt.heartRecovery then
             state, detail = "RECOVERING", "Lay Hands here until over 80% HP."
         elseif hunt.crowdEscape then state, detail = "WAITING", "Too many mobs without a group healer."
@@ -8058,6 +8101,12 @@ local function showStatusBox(grindCommand)
         local party = currentParty()
         local resting = seatedGroupmate()
         if party and party.leader then rows[#rows + 1] = { "Following", party.leader } end
+        if party and next(party.followers) then
+            local names = {}
+            for follower in pairs(party.followers) do names[#names + 1] = follower end
+            table.sort(names)
+            rows[#rows + 1] = { "Followers", table.concat(names, ", ") }
+        end
         if resting then rows[#rows + 1] = { "Waiting to move", resting .. " is resting.", "yellow" } end
     end
     packaged.statusBox(grindCommand and "GrindTurning" or "TheHunt", packaged.version, rows)

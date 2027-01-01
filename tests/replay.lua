@@ -131,6 +131,7 @@ if arg[3]=="defaults" then
 elseif arg[3]=="crowd" then
  snapshot.stale=true
  gmcp.Room.Info={name="Crystal Cavern",num=10657}
+ entry.run("walk on","thehunt")
  local function crowded(n,role,following,exits)
   reset()
   line("You leave the group.")
@@ -279,7 +280,7 @@ elseif arg[3]=="cavern" then
  assert(table.concat(engine.exits,",")=="north,northeast,west,northwest")
  nextCommand("invoke 1 at spider")
  line("The turquoise crystalline spider turns and runs south!")
- assert(engine.pursuit and engine.pursuit.cavernSouth)
+ assert(not engine.pursuit)
  setup()
  cavern(bats)
  assert(engine.roomClear and not engine.target)
@@ -353,6 +354,10 @@ elseif arg[3]=="cavern" then
  nextCommand("east")
  setup()
  cavern(spider.." and the 1st amethyst crystalline spider","west south*.")
+ nextCommand("invoke 1 at spider")
+ setup()
+ entry.run("walk on","thehunt")
+ cavern(spider.." and the 1st amethyst crystalline spider","west south*.")
  nextCommand("west")
  setup()
  cavern("the 1st matron crystalline spider (wearing a small gold collar) and "..spider)
@@ -415,6 +420,13 @@ elseif arg[3]=="south" then
   sight(nil,false,"south* west.")
   nextCommand("look south")
  end
+ flee()
+ entry.run("walk off","thehunt")
+ sight(spider)
+ nextCommand("look")
+ sight(nil,false,"south* west.")
+ noSend(4)
+ reset()
  flee()
  sight(spider,true)
  nextCommand("west")
@@ -544,6 +556,70 @@ elseif arg[3]=="spiderbags" then
  end
  assert(engine.lairLoot.itemCount==4 and #engine.lairLoot.pending==0)
  assert(not table.concat(sent,","):find("backpack"))
+elseif arg[3]=="recoveryroom" then
+ snapshot.stale=true
+ gmcp.Room.Info={name="Crystal Cavern",num=10656}
+ local function room(mobs,player)
+  line("[Crystal Cavern]")
+  if mobs then line("You see "..mobs..".") end
+  if player then line("In the area is "..player.." the Drake.") end
+  line("Obvious paths: south* east.")
+  line(">")
+ end
+ local spider="the 1st turquoise crystalline spider"
+ local function begin(hp)
+  reset(); standing,sitting=true,false
+  vitals.hp=hp
+  gmcp.Room.Info.num=10656
+  entry.run("start","thehunt");entry.run("loot off","thehunt")
+  entry.run("wset brawl","thehunt")
+  line("Attack strategy set to: Frenzied")
+ end
+ -- A player and corpses in a clear room must not start a chain of moves.
+ begin(49)
+ room(spider.." corpse and the 2nd turquoise crystalline spider corpse","Visitor")
+ nextCommand("sit")
+ line("You sit down."); vitals.position=2;skills()
+ nextCommand("treat Tester");line("You tend your wounds.");line("[7 sec. delay]")
+ vitals.hp=162;skills();step(7.5)
+ assert(sent[#sent]=="stand",table.concat(sent,","))
+ line("You stand up.");vitals.position=0;skills()
+ nextCommand("show follow");line("You are not in a group.")
+ noSend(4);assert(not engine.lowHealthRetreat and not engine.walk)
+ -- A live mob still triggers the emergency escape with walking disabled.
+ begin(50)
+ room(spider,"Ally")
+ nextCommand("east")
+ gmcp.Room.Info.num=10657; event("gmcp.Room.Info")
+ room(nil,"Ally")
+ nextCommand("sit")
+ line("You sit down."); vitals.position=2;skills()
+ nextCommand("treat Tester")
+ assert(not engine.walk)
+ -- An ignored living bat still occupies a recovery room.
+ begin(49);room("the 1st immense lichen bat","Visitor")
+ nextCommand("east")
+ -- An unrelated player never grants permission to fight.
+ begin(186);room(spider,"Visitor")
+ nextCommand("show follow"); noSend(0.4)
+ line("You are not in a group.");noSend(5)
+ begin(186);room(spider,"Visitor")
+ nextCommand("show follow"); noSend(5); noSend(5)
+ -- Confirmed followers can fight together after a cold start.
+ begin(186);room(spider,"Ally")
+ nextCommand("show follow")
+ line("Ally is following you.");line("Your group has 2 people!")
+ nextCommand("punch spider")
+ entry.run("status","thehunt")
+ assert(table.concat(notices):find("Followers") and table.concat(notices):find("ally"))
+ stop()
+ local idle=entry.pauseForUpdate()
+ assert(idle.wasIdle and idle.party.followers.ally)
+ engine.party={followers={}}
+ entry.resumeAfterUpdate(idle)
+ assert(not engine.running and engine.party.followers.ally)
+ begin(186);room(spider,"Ally")
+ nextCommand("punch spider")
 elseif arg[3]=="posture" then
  vitals.hp=120
  start("claws")

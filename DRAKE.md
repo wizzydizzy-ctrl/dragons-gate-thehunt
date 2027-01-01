@@ -34,7 +34,7 @@ If the spell is missing and you know it, prepare it with `weave dragon vigor aur
 
 ## 3. Set up a first hunt
 
-Enter these commands in order while stopped. This suggested setup leaves item pickup off and enables corpse stripping and coin collection. It sets the monster limit to one so you can see how the hunt works.
+Enter these commands in order while stopped. This suggested setup leaves item pickup off and enables corpse stripping and coin collection. It sets the monster limit to one for when you enable walking.
 
 ```text
 wset claws
@@ -63,7 +63,7 @@ thehunt start
 
 TheHunt looks around, chooses a supported target and closes the distance if needed. Against an ork you should see `claw ork`. You can check `thehunt status` without interrupting combat. Use `thehunt stop` to end the hunt.
 
-**Movement matters.** New profiles have walking, scouting and group combat on. The setup above turns all three off for the first hunt. TheHunt can still pursue a fleeing target or leave because of low HP or too many monsters. Once you're comfortable, use `thehunt scout on` and then `thehunt walk on` during a hunt.
+**Movement matters.** New profiles have walking, scouting and group combat on. The setup above turns all three off for the first hunt. With walking off, TheHunt stays put except for emergency recovery. At 50 HP or less it stops in the first room without living mobs, even if another player is there. Chasing, returning and monster-count retreats require walking on. Once you're comfortable, use `thehunt scout on` and then `thehunt walk on` during a hunt.
 
 ## 4. How recovery works
 
@@ -122,7 +122,7 @@ Use either `wset` or `thehunt wset` before the style. TheHunt saves your choice 
 | `thehunt area lair` | Patrols Ork Lair rooms 7953–7963, including chieftains. |
 | `thehunt area any` | Clears those area restrictions for the current hunt. |
 
-TheHunt skips collared pets, ambiguous pet targets and Mercenary instructors. It ignores eagles and shades in the Oak Woods patrol. When a target flees, it finishes enabled looting and checks the next room for players before pursuing. A chase may return to unfinished fights.
+TheHunt skips collared pets, ambiguous pet targets and Mercenary instructors. It ignores eagles and shades in the Oak Woods patrol. With walking on, when a target flees, it finishes enabled looting and checks the next room for players before pursuing. A chase may return to unfinished fights.
 
 ### Loot and equipment
 
@@ -140,7 +140,7 @@ TheHunt skips collared pets, ambiguous pet targets and Mercenary instructors. It
 
 | Command | Effect |
 | --- | --- |
-| `thehunt group` | Toggles combat with confirmed groupmates. Use the game command `show follow` to refresh the group. TheHunt collects enabled drops between targets and waits for seated members before moving. |
+| `thehunt group` | Toggles combat with confirmed groupmates. TheHunt requests `show follow` once if the roster is missing. You can also run it manually. TheHunt collects enabled drops between targets and waits for seated members before moving. |
 | `thehunt crowd` / `thehunt crowd on` / `thehunt crowd off` | Toggle retreat at five or more living monsters when leading a group without a healer. Defaults to off. An enabled `monlimit` takes priority. |
 | `thehunt healer Kiki` | Identifies a group healer whose title hides the class. Replace Kiki with their name. `thehunt healer off` clears it and `thehunt healer` shows it. |
 | `thehunt share Kiki` | Allows one named player in your current room until you leave or stop. Use after starting. |
