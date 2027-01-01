@@ -854,9 +854,9 @@ elseif arg[3]=="spiderbags" then
  nextCommand("look in pouch");line("Inside the open flowery lionskin pouch you see a smooth white sharpening stone.")
  -- Locked or closed hard containers must never become soft-bag contents.
  nextCommand("put ork in pouch");line("Sorry, but that cannot hold anything else.")
+ nextCommand("look in sack");line("There is nothing inside that.")
  nextCommand("put pouch in sack")
  line("You place the open flowery lionskin pouch within your open sack.")
- nextCommand("look in sack");line("Inside the open sack you see an open flowery lionskin pouch.")
  for _,pair in ipairs({{"ork","yellowed ork teeth"},{"lupine","embroidered lupine hide cloak"},{"pottery","cracked ruddy clay pottery shard"}}) do
   nextCommand("put "..pair[1].." in sack")
   line("You place the "..pair[2].." within your open sack.")
@@ -1309,6 +1309,9 @@ elseif arg[3]=="longspear" or arg[3]=="chestcoins" or arg[3]=="lockedchest" or a
   assert(p.rejectedNests[mace][sack] and not p.retired[sack])
   nextCommand("put flanged in coffer")
   line("It's too small to hold something that large!")
+  nextCommand("look in coffer");line("Inside the open bronze coffer you see a "..mace..".")
+  nextCommand("look in box");line("Inside the open scuffed steelwood box you see a closed old tattered vellum encyclopedia.")
+  nextCommand("put flanged in box");line("It's too small to hold something that large!")
   nextCommand("look in pouch");line("There is nothing inside that.")
   put(mace,"flanged","pouch",pouch)
  else
@@ -1334,6 +1337,133 @@ elseif arg[3]=="longspear" or arg[3]=="chestcoins" or arg[3]=="lockedchest" or a
  end
  assert(#p.pending==0 and engine.running and not engine.containerWork)
  assert(not table.concat(sent,","):match("backpack"))
+ view(mob);nextCommand("punch golem")
+elseif arg[3]=="sackfull" or arg[3]=="checkweight" or arg[3]=="checknest" or arg[3]=="loadchoice" or arg[3]=="nofit"
+    or arg[3]=="carryall" or arg[3]=="inspectfail" or arg[3]=="barrel" or arg[3]=="usecalfhide" then
+ snapshot.stale=true
+ start("brawl")
+ entry.run("loot on")
+ local which=arg[3]
+ local sack,bag,pouch="crafted hemp sack","large discolored burlap bag","large enchanting bearskin pouch"
+ local box,chest,small="large dented titanium box","large shiny titanium chest","small faded burlap bag"
+ local mace,helm="steelwood handled iron flanged mace","slick hardened snakeskin helm"
+ local carry="multicolored patched cotton carry-all"
+ local function inside(selector,name,contents)
+  nextCommand("look in "..selector)
+  line("Inside the open "..name.." you see "..contents..".")
+ end
+ local function put(selector,item,to,outer)
+  nextCommand("put "..selector.." in "..to)
+  line("You place the "..item.." within your open "..outer..".")
+ end
+ local function report(rows)
+  nextCommand("inventory");line("Items equipped:")
+  line("A copper armor [33.0 lbs] (body armor)")
+  line("A closed clerical bag [0.1 lb] (on belt)")
+  line("Items carried:");line("An open large leather backpack [17.8 lbs]")
+  for _,row in ipairs(rows) do line(row) end
+  line("Your inventory totals 100.0 lbs.");line(">")
+ end
+ local function open(name,weight) return "An open "..name.." ["..weight.." lbs]" end
+ local function loose(name) return "A "..name.." [2.5 lbs]" end
+ local function heavy() line("Sorry, but that's too heavy to put in there.") end
+ local function full() line("Sorry, but that cannot hold anything else.") end
+ nextCommand("look")
+ if which=="carryall" then
+  view("A closed "..carry.." is here.")
+  report({})
+  nextCommand("get carry");line("You pick up a closed "..carry..".")
+  report({"A closed "..carry.." [2.5 lbs]"})
+  nextCommand("open carry");line("You open the closed "..carry..".")
+  nextCommand("get coin from carry");line("You remove 12 silver coins from your open "..carry..".")
+  inside("carry",carry,"a small pearl")
+ else view() end
+ local p=engine.lairPacking()
+ if which=="sackfull" then
+  report({open(sack,11.5),open(pouch,19.1),open(chest,7.5),open(small,1.1),open(box,5.5),loose(mace),loose(helm)})
+  inside("sack",sack,"a quiver of painted yew arrows, a "..mace..", a "..mace..", a "..mace..", and a "..mace)
+  put("flanged",mace,"sack",sack)
+  nextCommand("put helm in sack");full()
+  nextCommand("look in sack")
+  line("Inside the open "..sack.." you see a "..mace..", a "..mace..", a steelwood handled iron")
+  line("flanged mace, a "..mace..", a "..mace..", and a quiver of painted yew arrows.")
+  assert(p.bagCounts[sack]==6 and p.retired[sack])
+  inside("box",box,"a marble")
+  put("sack","open "..sack,"box",box)
+  inside("pouch",pouch,"a worn leather money belt")
+  put("helm",helm,"pouch",pouch)
+  assert(p.bagCounts[box]==2 and not p.retired[sack])
+ elseif which=="checkweight" then
+  report({open(bag,23.1),open(pouch,19.1),open(chest,7.5),open("scuffed steelwood box",5.1),
+      open(box,5.5),open(small,1.1),loose(mace)})
+  inside("2 bag",bag,"an open "..sack..", a closed "..carry..", and a "..helm)
+  nextCommand("put flanged in 2 bag");heavy()
+  inside("2 box",box,"a marble")
+  put("2 bag","open "..bag,"2 box",box)
+  inside("chest",chest,"a scorched platinum chain")
+  put("flanged",mace,"chest",chest)
+  assert(p.bagCounts[box]==2 and p.bagCounts[chest]==2)
+ elseif which=="checknest" then
+  report({open(pouch,19.4),open("scuffed steelwood box",5.1),open(box,31.1),open(chest,12.5),
+      open("dented bronze coffer",4.5),loose("bronze rapier"),loose(mace)})
+  inside("pouch",pouch,"a worn leather money belt and a two-handed longspear")
+  nextCommand("put rapier in pouch");full()
+  inside("chest",chest,"a scorched platinum chain")
+  nextCommand("put pouch in chest");heavy()
+  inside("coffer","dented bronze coffer","a small jade statue")
+  put("pouch","open "..pouch,"coffer","dented bronze coffer")
+  -- The chest still accepts a smaller item after the heavy pouch failed.
+  put("rapier","bronze rapier","chest",chest)
+  put("flanged",mace,"chest",chest)
+  assert(p.bagCounts[chest]==3 and not p.retired[chest])
+ elseif which=="loadchoice" then
+  report({open("large crude silver chest",30),open(chest,31.9),open(box,31.1),
+      open("dusty iron chest",7),loose(mace),loose(mace)})
+  inside("3 chest","dusty iron chest","a closed reed basket")
+  put("flanged",mace,"3 chest","dusty iron chest")
+  put("flanged",mace,"3 chest","dusty iron chest")
+ elseif which=="barrel" then
+  report({open("large crude silver chest",30),open("dented bronze coffer",26),loose(mace)})
+  inside("chest","large crude silver chest","a large barrel of water")
+  inside("coffer","dented bronze coffer","a small jade statue")
+  put("flanged",mace,"coffer","dented bronze coffer")
+  assert(not table.concat(sent,","):find("barrel") and not table.concat(sent,","):find("in chest, put"))
+ elseif which=="usecalfhide" then
+  local spike="crudely sharpened obsidian spike"
+  report({open(small,1.1),open("faded calfhide bag",1.1),open(chest,31.9),loose("bronze rapier"),loose(mace),loose(spike)})
+  inside("3 bag","faded calfhide bag","a worn leather money belt")
+  put("rapier","bronze rapier","3 bag","faded calfhide bag")
+  put("flanged",mace,"3 bag","faded calfhide bag")
+  inside("2 bag",small,"a gleaming tiger's eye quartz marble")
+  put("spike",spike,"2 bag",small)
+ elseif which=="nofit" then
+  report({open(sack,14),open(chest,24),open("scuffed steelwood box",5.1),loose(mace)})
+  inside("sack",sack,"a quiver of painted yew arrows")
+  nextCommand("put flanged in sack");full()
+  inside("box","scuffed steelwood box","a closed old tattered vellum encyclopedia")
+  nextCommand("put sack in box");line("It's too small to hold something that large!")
+  inside("chest",chest,"a scorched platinum chain")
+  nextCommand("put sack in chest");heavy()
+  nextCommand("put flanged in box");line("It's too small to hold something that large!")
+  nextCommand("put flanged in chest");heavy()
+  assert(#p.pending==1 and p.pending[1].name==mace and p.retired[sack])
+  assert(not engine.planPacking(p) and not engine.planPacking(p))
+  assert(not table.concat(sent,","):find("backpack") and not table.concat(sent,","):find("drop "))
+  view(mob);nextCommand("punch golem")
+  print("PASS",which,table.concat(sent,", "))
+  return
+ elseif which=="inspectfail" then
+  report({open(bag,25),open(box,5.5),open(chest,7.5),loose(mace)})
+  inside("2 bag",bag,"an open "..sack)
+  nextCommand("put flanged in 2 bag");heavy()
+  nextCommand("look in box");noSend(13)
+  inside("chest",chest,"a scorched platinum chain")
+  put("2 bag","open "..bag,"chest",chest)
+  put("flanged",mace,"chest",chest)
+  assert(not engine.retrying.container and p.bagCounts[box]==false)
+ end
+ assert(engine.running and #engine.lairLoot.pending==0 and not engine.containerWork)
+ assert(not table.concat(sent,","):find("backpack") and not table.concat(sent,","):find("put chest"))
  view(mob);nextCommand("punch golem")
 elseif arg[3]=="softfirst" or arg[3]=="oversized" or arg[3]=="squeeze" or arg[3]=="nesttimeout" or arg[3]=="trychest" then
  snapshot.stale=true
@@ -1394,7 +1524,7 @@ elseif arg[3]=="softfirst" or arg[3]=="oversized" or arg[3]=="squeeze" or arg[3]
   assert(p.bagCounts[chest]==6 and #p.pending==0)
  else
   nextCommand("put flanged in pouch");line("Sorry, but that cannot hold anything else.")
-  nextCommand("put pouch in 2 pouch");line("It's too small to hold something that large!")
+  seeChest()
   nextCommand("put pouch in chest");line("You place the open "..first.." within your open "..chest..".")
   nextCommand("look in pouch");line("Inside the open "..second.." you see a closed raccoonskin pack.")
   nextCommand("put flanged in pouch");line("You place the "..mace.." within your open "..second..".")
@@ -1431,8 +1561,8 @@ elseif arg[3]=="nest" or arg[3]=="biggerbag" then
  inv()
  nextCommand("open basket");line("You open the closed reed basket.")
  nextCommand("get coin from basket");line([[I don't see any "coin" in there!]])
+ nextCommand("look in basket");line("There is nothing inside that.")
  nextCommand("put pouch in basket");line("You place the open dirty lionskin pouch within your open reed basket.")
- nextCommand("look in basket");line("Inside the open reed basket you see an open dirty lionskin pouch.")
  nextCommand("put flanged in basket")
  line("You place the steelwood handled iron flanged mace within your open reed basket.")
  assert(engine.lairLoot.itemCount==2 and #engine.lairLoot.pending==0)

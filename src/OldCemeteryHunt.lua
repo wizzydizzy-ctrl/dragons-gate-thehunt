@@ -309,7 +309,7 @@ local function huntAreaStatus()
 end
 
 local pickupOrder = { "coin", "bag", "pouch", "sack", "box", "coffer", "chest", "torture" }
-local containerKeywords = { basket = true, bag = true, pouch = true, beltpouch = true, sack = true,
+local containerKeywords = { basket = true, bag = true, pouch = true, beltpouch = true, sack = true, carry = true,
     box = true, strongbox = true, coffer = true, chest = true, satchel = true, backpack = true, knapsack = true }
 local grindGearOrder = {
     "dark oiled leather breastplate",
@@ -2482,6 +2482,7 @@ local function containerInfo(description)
     -- A music box is portable loot. Keep it closed and use its catalog
     -- selector for pickup and packing instead of treating it as a chest.
     if hunt.portableMusicBox(name) and state ~= "broken" and state ~= "locked" then return end
+    if name == "multicolored patched cotton carry-all" then return name, "carry", state, false end
     local keyword = objectKeywords[name] or name:match("%f[%a]([a-z][a-z0-9'-]*)$")
     local backpack = name:match("%f[%a]backpacks?%f[%A]") ~= nil or keyword == "backpack" or hunt.isDepositBox(name)
     if containerKeywords[keyword] or backpack then return name, keyword, state, backpack end
@@ -2989,6 +2990,29 @@ hunt.packFits = {
         ["scuffed steelwood box"] = false,
         ["large enchanting bearskin pouch"] = true,
     },
+    ["bronze rapier"] = {
+        ["small faded burlap bag"] = false,
+        ["faded calfhide bag"] = true,
+    },
+    ["crudely sharpened obsidian spike"] = { ["small faded burlap bag"] = true },
+    ["steelwood handled iron flanged mace"] = {
+        ["small faded burlap bag"] = false,
+        ["faded calfhide bag"] = true,
+    },
+    ["large discolored burlap bag"] = {
+        ["scuffed steelwood box"] = false,
+        ["faded calfhide bag"] = false,
+        ["large dented titanium box"] = true,
+    },
+    ["large enchanting bearskin pouch"] = {
+        ["scuffed steelwood box"] = false,
+        ["faded calfhide bag"] = false,
+        ["large shiny titanium chest"] = true,
+    },
+    ["crafted hemp sack"] = {
+        ["small faded burlap bag"] = false,
+        ["large discolored burlap bag"] = true,
+    },
 }
 
 function hunt.rejectPair(p, source, destination, bulky)
@@ -2998,6 +3022,41 @@ function hunt.rejectPair(p, source, destination, bulky)
     if bulky then
         p.bulky = p.bulky or {}
         p.bulky[source] = true
+    end
+end
+
+-- A reported weight limit applies to this load. A heavy bag can fail
+-- where the next loose drop fits. Only a slot refusal retires a hard box.
+function hunt.checkFailedFit(p, work, source, full, heavy, tooSmall)
+    hunt.rejectPair(p, source, work.name, heavy or tooSmall or work.previous)
+    p.retired = p.retired or {}
+    p.recheck = p.recheck or {}
+    local _, keyword = containerInfo(work.name)
+    local hard = hunt.rigidLoot(keyword)
+    if full and not heavy and not tooSmall then p.retired[work.name] = true end
+    if heavy and not hard and work.packItem and ((p.bagCounts or {})[work.name] or 0) > 0 then
+        p.heavyBags = p.heavyBags or {}
+        p.heavyBags[work.name] = true
+    end
+    -- Re-read containers changed since the last complete look. Never
+    -- repeat a look when that very report led to the rejected put.
+    for _, name in ipairs({work.name, work.previous and work.previous.name}) do
+        if not (p.inspected and p.inspected[name]) then p.recheck[name] = true end
+    end
+end
+
+function hunt.resetFitChecks(p)
+    p.recheck, p.inspected, p.heavyBags, p.waterBarrels, p.bulky = nil, nil, nil, nil, nil
+end
+
+function hunt.packingChanged(p, name, addedWeight)
+    if p.inspected then p.inspected[name] = nil end
+    if not addedWeight then return end
+    for _, row in ipairs(p.inventory or {}) do
+        if row.carried and row.bag == name and row.weight then
+            row.weight = row.weight + addedWeight
+            break
+        end
     end
 end
 
@@ -3013,7 +3072,8 @@ function hunt.packChoices(p)
             if selector then
                 local hard = hunt.rigidLoot(row.keyword)
                 local bag = {name=row.bag, keyword=row.keyword, selector=selector, hard=hard,
-                    count=p.bagCounts[row.bag], full=p.retired[row.bag]}
+                    count=p.bagCounts[row.bag], full=p.retired[row.bag], weight=row.weight,
+                    heavy=p.heavyBags and p.heavyBags[row.bag]}
                 local list = row.state == "open" and bags or closed
                 list[#list+1] = bag
             end
@@ -3028,21 +3088,30 @@ function hunt.planPacking(p)
     p.rejectedClosed = p.rejectedClosed or {}
     local bags, closed = hunt.packChoices(p)
     local pressure = (hunt.lootInventoryCount or 0) > 20
+    local function inspect(b)
+        return {name=b.name, selector=b.selector, nest=true, stage="inspect bag"}
+    end
+    if p.recheck then
+        for _, b in ipairs(bags) do
+            if p.recheck[b.name] then return inspect(b) end
+        end
+        p.recheck = nil
+    end
     local function openBag(b)
         return {name=b.name, keyword=b.keyword, nest=true, lair=true,
             lairAdopt=true, pickedState="closed", coinTakes=0, stage="inventory"}
     end
     local function selectBag(b)
         p.active, p.itemCount = b.name, b.count
-        if b.count == nil then return {name=b.name, selector=b.selector, nest=true, stage="inspect bag"} end
+        if b.count == nil then return inspect(b) end
     end
     local function destination(source, nesting, hard, preferred)
         local rejected = p.rejectedNests[source] or {}
-        local fits = not nesting and hunt.packFits[source]
+        local fits = hunt.packFits[source]
         local function eligible(b)
-            if b.hard ~= hard or b.full or rejected[b.name] or (fits and fits[b.name] == false) then return false end
-            if preferred == "large" and b.keyword ~= "chest" and b.keyword ~= "coffer" then return false end
-            if preferred == "known" and not (fits and fits[b.name]) then return false end
+            if b.hard ~= hard or b.full or b.count == false or rejected[b.name] or (fits and fits[b.name] == false) then return false end
+            if p.waterBarrels and p.waterBarrels[b.name] then return false end
+            if preferred == "spear" and b.keyword ~= "chest" and b.keyword ~= "coffer" then return false end
             return not nesting or hunt.nestAllowed(source,b.name)
         end
         local function choose(list)
@@ -3050,13 +3119,14 @@ function hunt.planPacking(p)
             for _, b in ipairs(list) do
                 if eligible(b) then
                     local score = b.name == p.active and 1 or 0
-                    if preferred == "large" then
-                        -- Contents and weight vary. Prefer the larger labeled size,
-                        -- but only a server reply can confirm that the item fits.
-                        score = b.name:match("^large ") and 2 or b.name:match("^small ") and 0 or 1
-                    elseif nesting then
-                        score = -(tonumber(b.count) or 0)
+                    if hard or nesting then
+                        -- Rank by size and load, never infer a fixed capacity.
+                        local size = b.name:match("^large ") and 1 or b.name:match("^small ") and -1 or 0
+                        score = size * 10 - (b.weight or 0) - (b.count or 0)
+                        if b.name == p.active and not nesting then score = score + 4 end
                     end
+                    if fits and fits[b.name] then score = score + 50 end
+                    if b.heavy then score = score - 100 end
                     if not chosen or score > best then chosen, best = b, score end
                 end
             end
@@ -3064,26 +3134,33 @@ function hunt.planPacking(p)
         end
         local chosen = choose(bags)
         if chosen then return chosen end
-        return choose(closed), true
+        chosen = choose(closed)
+        if chosen then return chosen, true end
     end
     -- Count only for ranking. Five things in a chest do not prove that it is full.
     if pressure and #bags + #closed > 1 then
         for _, b in ipairs(bags) do
-            if b.count == nil then return {name=b.name, selector=b.selector, nest=true, stage="inspect bag"} end
+            if b.count == nil then return inspect(b) end
         end
     end
     local function nest(fullOnly)
         local source, target, needsOpen
         for _, b in ipairs(bags) do
-            if not b.hard and (b.full or not fullOnly)
+            if not b.hard and b.count ~= false and not (p.waterBarrels and p.waterBarrels[b.name])
+                and (b.full or b.heavy or not fullOnly)
                 and (not source or (tonumber(b.count) or 0) > (tonumber(source.count) or 0)) then
-                local dest, open = destination(b.name,true,false)
-                if not dest then dest, open = destination(b.name,true,true) end
+                local hardFirst = b.full or b.heavy or (p.bulky and p.bulky[b.name]) or false
+                local dest, open = destination(b.name,true,hardFirst)
+                if not dest or open then
+                    local spare, closedSpare = destination(b.name,true,not hardFirst)
+                    if not dest or (spare and not closedSpare) then dest, open = spare, closedSpare end
+                end
                 if dest then source, target, needsOpen = b, dest, open end
             end
         end
         if not source then return end
         if needsOpen then return openBag(target) end
+        if target.count == nil then return inspect(target) end
         return { name=target.name, selector=target.selector, previous={name=source.name},
             previousSelector=source.selector, nest=true, lairRotate=true, stage="nest" }
     end
@@ -3097,10 +3174,10 @@ function hunt.planPacking(p)
         if not selector then table.remove(p.pending,i)
         else
             local b, open
-            if hunt.packFits[item.name] or (p.bulky and p.bulky[item.name]) then
-                -- A failed fit redirects just this item. Keep smaller loot in soft bags.
-                b, open = destination(item.name,false,true,"large")
-                if not b and hunt.packFits[item.name] then b, open = destination(item.name,false,false,"known") end
+            if item.name == "two-handed longspear" then
+                b, open = destination(item.name,false,true,"spear")
+            elseif p.bulky and p.bulky[item.name] then
+                b, open = destination(item.name,false,true)
             end
             if not b then b, open = destination(item.name,false,false) end
             if not b then b, open = destination(item.name,false,true) end
@@ -3122,7 +3199,8 @@ function hunt.planPacking(p)
     -- Inspect the preferred open bag once, even on an empty loot queue.
     local best
     for _, b in ipairs(bags) do
-        if not b.full and (not best or (best.hard and not b.hard)
+        if not b.full and b.count ~= false and not (p.waterBarrels and p.waterBarrels[b.name])
+            and (not best or (best.hard and not b.hard)
             or (best.hard == b.hard and b.name == p.active)) then best = b end
     end
     if best then return selectBag(best) end
@@ -3145,6 +3223,9 @@ function hunt.finishOakContainer(work)
         end
         if packing.bagCounts then packing.bagCounts[work.name] = nil end
         if packing.retired then packing.retired[work.name] = nil end
+        if packing.heavyBags then packing.heavyBags[work.name] = nil end
+        if packing.waterBarrels then packing.waterBarrels[work.name] = nil end
+        hunt.packingChanged(packing, work.name)
         if not packing.inventory then packing.scanned = nil end
     elseif work.opened then hunt.oakContainer = { name = work.name } end
     if work.opened and work.rogueLoot and work.rogueLoot.dagger then
@@ -3344,6 +3425,11 @@ function hunt.countLairBagItem(work, lowered)
         return hunt.recordLairBagCount(work.name, false)
     end
     if work.contents:sub(-1) ~= "." then return end
+    if work.contents:find("%f[%a]barrels?%s+of%s+water%f[%A]") then
+        local p = hunt.lairLoot
+        p.waterBarrels = p.waterBarrels or {}
+        p.waterBarrels[work.name] = true
+    end
     local text = work.contents:gsub(",?%s+and%s+(an?%s+)", ", %1")
         :gsub(",?%s+and%s+(some%s+)", ", %1"):gsub(",?%s+and%s+(%d+%s+)", ", %1")
     local count = 0
@@ -3517,7 +3603,7 @@ local function observeContainerWork(line, prompt)
             work.readingCarried = lowered == "items carried:"
             if not work.readingCarried then work.sawEquipped = true end
         elseif work.reading then
-            local item = lowered:match("^(.-)%s+%[[%d%.]+%s+lbs?%]")
+            local item, weight = lowered:match("^(.-)%s+%[([%d%.]+)%s+lbs?%]")
             if item then
                 local itemName = groundLootName(item)
                 local name, keyword, state, backpack = containerInfo(item)
@@ -3525,7 +3611,7 @@ local function observeContainerWork(line, prompt)
                 if work.packInventory then
                     work.packInventory[#work.packInventory + 1] = { name = itemName, bag = name,
                         keyword = keyword, state = state, backpack = backpack, quantity = quantity,
-                        carried = work.readingCarried }
+                        carried = work.readingCarried, weight = tonumber(weight) }
                 end
                 if work.lairProbe or work.combinedProbe then work.count = work.count + quantity end
                 if (work.lairProbe or work.combinedProbe) and work.readingCarried then
@@ -3652,6 +3738,7 @@ local function observeContainerWork(line, prompt)
                 local packing = hunt.lairLoot
                 packing.words = packing.words or {}
                 packing.words[work.packItem.name] = work.packWord
+                hunt.packingChanged(packing, work.name, work.packRow and work.packRow.weight)
                 if type(packing.itemCount) == "number" then
                     hunt.recordLairBagCount(work.name, packing.itemCount + 1)
                 end
@@ -3688,18 +3775,19 @@ local function observeContainerWork(line, prompt)
             or full or tooSmall or storageClosed or lowered:find("into itself", 1, true)
             or lowered:find("within itself", 1, true) then
             if stage == "pack item" then
-                if (full or tooSmall or storageClosed) and not stored then
+                if (full or tooSmall or storageClosed) and not stored and not work.daggerInterleaved then
                     local p = hunt.lairLoot
-                    hunt.rejectPair(p, work.packItem.name, work.name, tooSmall or heavy)
-                    if not tooSmall then
-                        p.retired = p.retired or {}
-                        p.retired[work.name] = true
-                    end
+                    if storageClosed then
+                        hunt.rejectPair(p, work.packItem.name, work.name)
+                        p.inventory, p.scanned = nil, nil
+                    else hunt.checkFailedFit(p, work, work.packItem.name, full, heavy, tooSmall) end
                     work.keepPackItem = true
                 elseif stored then
                     -- Reconcile an unexpected result before selecting any other item.
                     hunt.lairLoot.scanned, hunt.lairLoot.inventory = nil, nil
                 end
+            elseif stage == "nest" and work.lairRotate and not work.daggerInterleaved and (full or tooSmall) then
+                hunt.checkFailedFit(hunt.lairLoot, work, work.previous.name, full, heavy, tooSmall)
             else
                 message(stage == "stow dagger" and "Could not pack the rogue dagger. Check your inventory."
                     or "The new container could not hold the previous one. Keeping both.")
@@ -3738,9 +3826,12 @@ local function observeContainerWork(line, prompt)
     end
     if not nextStage then return end
     if hunt.retrying.container == stage then hunt.retrying.container = nil end
-    if stage == "inspect bag" and not work.daggerInterleaved
-        and not (hunt.lairLoot.bagCounts and hunt.lairLoot.bagCounts[work.name] ~= nil) then
-        hunt.recordLairBagCount(work.name, false)
+    if stage == "inspect bag" and not work.daggerInterleaved then
+        local p = hunt.lairLoot
+        if not (p.bagCounts and p.bagCounts[work.name] ~= nil) then hunt.recordLairBagCount(work.name, false) end
+        p.inspected = p.inspected or {}
+        p.inspected[work.name] = true
+        if p.recheck then p.recheck[work.name] = nil end
     end
     work.waiting = nil
     if nextStage == "done" then
@@ -3758,13 +3849,18 @@ local function observeContainerWork(line, prompt)
                         if row.carried and row.bag == source and row.state == "open" then
                             table.remove(inventory, i)
                             p.inventory = inventory
+                            hunt.packingChanged(p, work.name, row.weight)
                             break
                         end
                     end
                 end
                 if not p.inventory then p.scanned = nil end
                 p.retired[source], p.rejectedNests[source] = nil, nil
+                if p.heavyBags then p.heavyBags[source] = nil end
+                if p.bulky then p.bulky[source] = nil end
+                hunt.packingChanged(p, source)
                 p.active, p.itemCount = work.name, nil
+                p.bagCounts = p.bagCounts or {}
                 local count = p.bagCounts[work.name]
                 p.bagCounts[source], p.bagCounts[work.name] = nil, nil
                 if p.inventory and type(count) == "number" then hunt.recordLairBagCount(work.name, count + 1) end
@@ -5786,7 +5882,9 @@ local function lootOrkContainer(now, beforeLook)
         end
         command = "inventory"
     elseif stage == "coins" then command = "get coin from " .. work.selector
-    elseif stage == "inspect bag" then command = "look in " .. work.selector
+    elseif stage == "inspect bag" then
+        if packing.bagCounts then packing.bagCounts[work.name] = nil end
+        command = "look in " .. work.selector
     elseif stage == "nest" then
         if work.lairRotate and work.daggerInterleaved then hunt.containerWork = nil; return false end
         if not work.previousSelector or not work.previous or not hunt.nestAllowed(work.previous.name, work.name) then
@@ -7157,6 +7255,15 @@ function hunt.resync(kind, operation, now)
     -- An unanswered put may have succeeded. Re-read inventory and suppress
     -- that direction instead of repeating a stale selector or stopping combat.
     local work = hunt.containerWork
+    if kind == "container" and operation == "inspect bag" and work and hunt.lairLoot then
+        -- A missing look reply is not evidence of free space. Bypass
+        -- this container until inventory changes instead of stopping a hunt.
+        local p = hunt.lairLoot
+        if p.recheck then p.recheck[work.name] = nil end
+        hunt.recordLairBagCount(work.name, false)
+        hunt.containerWork, hunt.retrying.container = nil, nil
+        return
+    end
     if kind == "container" and operation == "nest" and work and work.previous and hunt.lairLoot then
         local p = hunt.lairLoot
         hunt.rejectPair(p, work.previous.name, work.name)
@@ -7809,6 +7916,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         hunt.lairLoot.scanned, hunt.lairLoot.inventory, hunt.lairLoot.itemCount, hunt.lairLoot.active = nil, nil, nil, nil
         hunt.lairLoot.bagCounts, hunt.lairLoot.rejectedNests = nil, nil
         hunt.lairLoot.rejectedClosed, hunt.lairLoot.retired = nil, nil
+        hunt.resetFitChecks(hunt.lairLoot)
     end
     if hunt.character ~= name then hunt.dragonVigorUntil, hunt.dragonDartUntil = nil, nil end
     local class, race = characterIdentity(normalized(name), characterHud(normalized(name)))
@@ -8603,6 +8711,7 @@ local ok, err = pcall(function()
                 hunt.lairLoot.scanned, hunt.lairLoot.inventory, hunt.lairLoot.itemCount, hunt.lairLoot.active = nil, nil, nil, nil
                 hunt.lairLoot.bagCounts, hunt.lairLoot.rejectedNests = nil, nil
                 hunt.lairLoot.rejectedClosed, hunt.lairLoot.retired = nil, nil
+                hunt.resetFitChecks(hunt.lairLoot)
             end
             local work = hunt.containerWork
             if work and (work.lair or work.stowDagger or work.packItem or work.lairRotate or work.lairProbe or work.lairAdopt
