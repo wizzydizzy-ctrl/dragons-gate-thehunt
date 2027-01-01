@@ -117,6 +117,8 @@ Estimated profit per hour uses the change in your coin balance plus the estimate
 - When monsters remain in Crystal Cavern, TheHunt may queue one pickup during a confirmed strip delay. It waits for a reply before collecting more, gives loose valuables priority over packing, and refreshes contested loot without rejecting a valid pickup word.
 - South from 10656 is reserved for a fleeing target. TheHunt first checks that the target is visible and no other player is south. After the chase and enabled pickups it returns north from 10655, even if 10656 was empty. Ordinary scouting, walking and escapes exclude that south exit.
 - Crystal Cavern follows the same packing rules. Chests, coffers and boxes can hold smaller bags when open. They never go inside pouches.
+- TheHunt stops when the game returns to the character menu. Start it again after logging into the character you want to hunt with.
+- Tinkerers can drop a delicately crafted gold music box. With items enabled, TheHunt uses `get music` and packs the closed box as loot when there is space.
 - In Spiraling Tunnel, TheHunt stands and looks again after slipping on a walk. It keeps the exit available. During a chase, it checks the destination again before retrying.
 - In the tunnel, a fresh HUD rank takes priority. When one monster wanders in with a reported direction, TheHunt can use that direction for up to five seconds. An advance toward you cancels that move.
 - After two opening swings fail because a lone silver golem is out of reach, TheHunt checks `tac` before the next uncertain opener. It skips the extra check after finding a golem in your rank. A new hunt resets this behavior.

@@ -204,6 +204,47 @@ elseif arg[3]=="crowd" then
  crowded(4,"Drake")
  engine.scoutDirection(now)
  assert(engine.scoutScan.limit==4 and engine.monLimit==7)
+elseif arg[3]=="tunnelmusic" then
+ snapshot.stale=true
+ start("claws");entry.run("loot on");entry.run("walk off")
+ local name="delicately crafted gold music box"
+ local mace="steelwood handled iron flanged mace"
+ engine.lootInventoryCount=7
+ local p=engine.lairPacking()
+ p.inventory={{bag="large cloth bag",name="large cloth bag",keyword="bag",state="open",carried=true,quantity=1}}
+ p.active="large cloth bag";p.scanned=true;p.itemCount=0;p.bagCounts={["large cloth bag"]=0}
+ view("You see the 1st gnomish tinkerer corpse.")
+ nextCommand("strip tinkerer")
+ line("You strip the gnomish tinkerer's body.")
+ line("You find its "..mace..".");line("You find its silver coins.")
+ line("You find its closed "..name..".")
+ line("The gnomish tinkerer turns to dust.");line("[6 sec. delay]");line(">")
+ assert(#engine.orkContainers==0)
+ expected("get coin",0.25)
+ noSend(5);line("You pick up 14 silver coins.")
+ nextCommand("look")
+ view("A "..mace.." and a closed "..name.." are here.")
+ local function collect(word,item,other)
+  nextCommand("get "..word)
+  line("You pick up a "..item..".");line(">")
+  if engine.needsLook then nextCommand("look");view(other) end
+  nextCommand("put "..word.." in bag")
+  line("You place the "..item.." within your open large cloth bag.")
+ end
+ collect("music","closed "..name,"A "..mace.." is here.")
+ collect("flanged",mace)
+ assert(#p.pending==0 and p.itemCount==2)
+ assert(not engine.nestAllowed("tiny wooden chest","large cloth bag"))
+ assert(not engine.nestAllowed(name,"large cloth bag"))
+ view("A closed "..name.." is here.")
+ nextCommand("get music")
+ line("    Dragon's Gate Menu")
+ assert(not engine.running)
+ noSend(15)
+ local paused=entry.pauseForUpdate()
+ entry.resumeAfterUpdate(paused)
+ assert(not engine.running)
+ noSend(15)
 elseif arg[3]=="tunnelwalk" then
  snapshot.stale=true
  start("claws");entry.run("walk on");entry.run("scout on")

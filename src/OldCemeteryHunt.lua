@@ -2385,8 +2385,10 @@ end
 local function numberedGroundSelector(keyword, name)
     local ordinal = 0
     for _, item in ipairs(hunt.groundGear) do
+        local catalog = itemSelectors[item]
         if item == name or groundLootKeyword(item) == keyword
-            or (" " .. item .. " "):find(" " .. keyword .. " ", 1, true) then
+            or (not (catalog and catalog.groundMisses and catalog.groundMisses[keyword])
+                and (" " .. item .. " "):find(" " .. keyword .. " ", 1, true)) then
             ordinal = ordinal + 1
         end
         if item == name then return ordinal == 1 and keyword or ordinal .. " " .. keyword end
@@ -2464,6 +2466,10 @@ local function chooseLootWord(name, keyword)
     end
 end
 
+function hunt.portableMusicBox(name)
+    return name == "delicately crafted gold music box"
+end
+
 local function containerInfo(description)
     local name = groundItemName(description):gsub("^your%s+", "")
     local state
@@ -2473,6 +2479,9 @@ local function containerInfo(description)
         if not state or prefix == "broken" or (prefix == "locked" and state ~= "broken") then state = prefix end
         name = base
     end
+    -- A music box is portable loot. Keep it closed and use its catalog
+    -- selector for pickup and packing instead of treating it as a chest.
+    if hunt.portableMusicBox(name) and state ~= "broken" and state ~= "locked" then return end
     local keyword = objectKeywords[name] or name:match("%f[%a]([a-z][a-z0-9'-]*)$")
     local backpack = name:match("%f[%a]backpacks?%f[%A]") ~= nil or keyword == "backpack" or hunt.isDepositBox(name)
     if containerKeywords[keyword] or backpack then return name, keyword, state, backpack end
@@ -3254,7 +3263,7 @@ local function protectedDrop(name, row)
     if not row or row.kind == 2 or row.kind == 3 or row.kind == 13 or row.kind == 15
         or row.kind == 16 or row.kind == 19 or row.kind == 30 or row.kind == 39 or row.kind == 40
         or isFoodOrDrink(name) then return true end
-    if containerInfo(name) or name:match("%f[%a]backpacks?%f[%A]")
+    if containerInfo(name) or hunt.portableMusicBox(name) or name:match("%f[%a]backpacks?%f[%A]")
         or name:match("%f[%a]packs?%f[%A]$") or name:match("%f[%a]quivers?%f[%A]")
         or name:match("%f[%a]runes?%f[%A]") then return true end
     if hunt.inMercenaryYard() and (name:match("%f[%a]rapier$") or name:match("%f[%a]sword$")) then return true end
@@ -3849,8 +3858,9 @@ local function scanLoot(line)
                 local label = groundLootName(description)
                 local name, container, state, backpack = containerInfo(description)
                 -- After a reload or another player's strip, only the room description survives.
-                local cavernFloor = hunt.readingRoom and hunt.crystalCavern(hunt.roomTitle, hunt.room)
-                local keyword = lootKeyword(label, hunt.collectDrops or hunt.strippedItems[label] or cavernFloor)
+                local floorLoot = hunt.readingRoom and (hunt.crystalCavern(hunt.roomTitle, hunt.room)
+                    or (hunt.inSpiralingTunnel() and hunt.portableMusicBox(label)))
+                local keyword = lootKeyword(label, hunt.collectDrops or hunt.strippedItems[label] or floorLoot)
                 if hunt.readingRoom or (keyword and not numberedGroundSelector(keyword, label)) then
                     hunt.groundGear[#hunt.groundGear + 1] = label
                 end
@@ -8493,6 +8503,11 @@ local ok, err = pcall(function()
             return
         elseif trimmed:match("^%[%s*Daybreak%. The sun has just risen%.%s*%]$") then
             hunt.daylightPeriod = "Daytime"
+            return
+        end
+        -- Switching to the menu does not disconnect or immediately clear GMCP.
+        if hunt.running and trimmed == "Dragon's Gate Menu" then
+            hunt.stop("Stopped at character selection.")
             return
         end
         observeCharacter(trimmed)
