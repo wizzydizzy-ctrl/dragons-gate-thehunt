@@ -1415,7 +1415,7 @@ local function setTarget(numbered, keyword, isUndead, description, ordinal)
 end
 
 local function refreshTarget()
-    if hunt.cavernBodies then hunt.cavernBodies, hunt.corpse = nil, nil end
+    if hunt.inspectBodies then hunt.inspectBodies, hunt.corpse = nil, nil end
     hunt.chaseInspect = nil
     setTarget(nil)
     hunt.roomClear = false
@@ -1450,7 +1450,8 @@ local function resyncGrindQueue()
 end
 
 local function resetRoomActions()
-    hunt.cavernBodies, hunt.cavernRoster, hunt.southExit, hunt.freshCavernDeath = nil, nil, nil, nil
+    hunt.inspectBodies, hunt.bodySlots, hunt.southExit, hunt.freshCavernDeath = nil, {}, nil, nil
+    hunt.peerStripped, hunt.peerRefresh, hunt.stripWindow = nil, nil, nil
     hunt.engagedRoom, hunt.engagedIdentity = nil, nil
     if hunt.retrying then
         hunt.retrying.pickup, hunt.retrying.container, hunt.retrying.strip = nil, nil, nil
@@ -1619,9 +1620,12 @@ local function onRoomTitle(title)
     hunt.readingRoom, hunt.sawOtherPlayer = true, false
     hunt.playerList = nil
     hunt.roomClear, hunt.roomObscured, hunt.unparsedMobList, hunt.walkPastBlocked = false, false, false, false
-    hunt.needsLook = false
+    -- An already outstanding look can finish after a peer strip. Drain it,
+    -- then accept only a view requested after that notification.
+    hunt.needsLook = hunt.peerRefresh == true
+    hunt.stripWindow, hunt.confirmedStripLoot, hunt.loot.coin = nil, nil, nil
     hunt.mobList, hunt.corpse, hunt.exits = nil, nil, {}
-    hunt.cavernBodies = nil
+    hunt.inspectBodies = nil
     hunt.grindCorpse = nil
     hunt.groundText, hunt.checkLoot = nil, false
     hunt.lairDoorOpen = nil
@@ -1697,28 +1701,40 @@ function hunt.skipOakMob(name)
         or name:match("%f[%a]eagle$") ~= nil or name:match("%f[%a]shade$") ~= nil
 end
 
--- A stripped spider can stay in the room. Ordinals include living spiders,
--- so a per-species count of previous strips cannot identify the next corpse.
-function hunt.nextCavernBody()
-    local bodies = hunt.cavernBodies
-    while bodies[1] and hunt.stripTried[bodies[1].selector] do table.remove(bodies, 1) end
-    hunt.corpse = bodies[1] and bodies[1].selector
-    if not hunt.corpse then hunt.cavernBodies = nil end
+-- Group mode alone is not evidence of another looter. A peer strip is
+-- sufficient even if show follow hasn't identified the party yet.
+function hunt.verifyBodies()
+    if hunt.grindTurning then return false end
+    local party = currentParty()
+    return hunt.peerStripped or hunt.crystalCavern(hunt.roomTitle, hunt.room)
+        or (party and (party.leader ~= nil or next(party.followers) ~= nil)) or false
 end
 
-function hunt.observeCavernBody(line, prompt)
-    local body = hunt.cavernBodies and hunt.cavernBodies[1]
+-- Ordinals include living mobs and other species sharing the same keyword.
+function hunt.nextInspectBody()
+    local bodies = hunt.inspectBodies
+    while bodies[1] and hunt.stripTried[bodies[1].selector] do table.remove(bodies, 1) end
+    hunt.corpse = bodies[1] and bodies[1].selector
+    if not hunt.corpse then hunt.inspectBodies = nil end
+end
+
+function hunt.observeInspectBody(line, prompt)
+    local body = hunt.inspectBodies and hunt.inspectBodies[1]
     if not body or not body.deadline then return end
     local text = line:lower()
     if line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full")
         or line == "I don't see what you are referring to." or line:match('^I see no ".+" in the room!$') then
-        hunt.cavernBodies, hunt.corpse = nil, nil
+        hunt.inspectBodies, hunt.corpse = nil, nil
         hunt.needsLook = true
         return
     end
-    local subject = text:match("^%a+ looks like an average (.-)%.$")
-    if subject then
-        body.seen, body.matches = true, not body.seen and subject == body.name
+    local subject = text:match("^%a+ looks like an? (.-)%.$")
+    if subject and not body.seen then
+        -- The second "looks like" line is descriptive prose.
+        local size, species = subject:match("^(%a+) (.+)$")
+        body.seen = true
+        body.matches = subject == body.name or (species == body.name and
+            (size == "average" or size == "large" or size == "small" or size == "huge" or size == "tiny"))
     elseif body.matches and text:match("^%a+ appears to be ") then
         body.dead = text:match("^%a+ appears to be dead%.$") ~= nil
     elseif body.matches and text:match("^fighting %a+ alone ") then
@@ -1730,7 +1746,7 @@ function hunt.observeCavernBody(line, prompt)
         body.deadline, body.confirmed = nil, true
     elseif prompt and body.seen then
         hunt.stripTried[body.selector] = true
-        hunt.nextCavernBody()
+        hunt.nextInspectBody()
     end
 end
 
@@ -1740,9 +1756,8 @@ local function parseMobList(list)
     if not found then hunt.unparsedMobList = true; return end
     local oakPriority = not hunt.grindTurning and hunt.isOakRoom(hunt.roomTitle)
     local cavern = not hunt.grindTurning and hunt.crystalCavern(hunt.roomTitle, hunt.room)
-    if cavern and hunt.cavernRoster ~= list then
-        hunt.cavernRoster, hunt.stripTried = list, {}
-    end
+    local verify = hunt.stripEnabled and hunt.verifyBodies()
+    local slots, tried, shifted = {}, {}, {}
     local entries, petKeywords, living = {}, {}, {}
     local unknownPet = false
     for _, entry in ipairs(found) do
@@ -1810,13 +1825,21 @@ local function parseMobList(list)
                     if hunt.grindStripEnabled and not hunt.corpse and not corpses[slot] then
                         hunt.corpse, hunt.grindCorpse = numbered, { name = name, slot = slot }
                     end
-                elseif cavern and hunt.stripEnabled then
-                    local bodies = hunt.cavernBodies or {}
-                    hunt.cavernBodies = bodies
-                    local body = { name = name, selector = position > 1 and position .. " " .. keyword or keyword }
-                    local fresh = hunt.freshCavernDeath
-                    if fresh and fresh.name == name and fresh.ordinal == ordinal then table.insert(bodies, 1, body)
-                    else bodies[#bodies + 1] = body end
+                elseif verify and not skipLoot then
+                    local bodies = hunt.inspectBodies or {}
+                    hunt.inspectBodies = bodies
+                    local selector = position > 1 and position .. " " .. keyword or keyword
+                    local body = { name = name, selector = selector }
+                    local fresh, previous = hunt.freshCavernDeath, hunt.bodySlots[selector]
+                    slots[selector] = { name = name, ordinal = ordinal }
+                    if fresh and fresh.name == name and fresh.ordinal == ordinal then
+                        table.insert(bodies, 1, body)
+                    else
+                        bodies[#bodies + 1] = body
+                        if previous and previous.name == name and previous.ordinal == ordinal then
+                            tried[selector] = hunt.stripTried[selector]
+                        end
+                    end
                 elseif not hunt.grindTurning and hunt.stripEnabled and not hunt.corpse and not hunt.stripTried[numbered]
                     and not skipLoot and slot > (hunt.strippedCorpses[name] or 0) then
                     hunt.corpse = numbered
@@ -1857,7 +1880,22 @@ local function parseMobList(list)
             if count > (corpseCounts[description] or 0) then hunt.strippedCorpses[description] = corpseCounts[description] end
         end
     end
-    if hunt.cavernBodies then hunt.nextCavernBody() end
+    if verify then
+        -- A new death in place preserves old empty slots. A missing corpse
+        -- can renumber every remaining duplicate of that species.
+        for selector, previous in pairs(hunt.bodySlots) do
+            local current = slots[selector]
+            if not current or current.name ~= previous.name or current.ordinal ~= previous.ordinal then
+                shifted[previous.name] = true
+            end
+        end
+        for selector in pairs(tried) do
+            if shifted[slots[selector].name] then tried[selector] = nil end
+        end
+        hunt.stripTried = tried
+    end
+    hunt.bodySlots = slots
+    if hunt.inspectBodies then hunt.nextInspectBody() end
     hunt.freshCavernDeath = nil
     if candidates and #candidates > 1 then
         hunt.chaseInspect = { candidates = candidates, index = 1 }
@@ -1948,12 +1986,20 @@ function hunt.observeCorpseStrip(line)
     if not corpse then return false end
 
     local name = normalized(corpse):gsub("^%d+%a+ ", "")
+    if peerCorpse and hunt.inScope and (hunt.stripEnabled or hunt.lootEnabled) then
+        hunt.peerStripped, hunt.peerRefresh, hunt.needsLook = true, true, true
+        hunt.corpse, hunt.inspectBodies, hunt.stripWindow = nil, nil, nil
+        hunt.confirmedStripLoot, hunt.freshOrkDrops, hunt.loot.coin = nil, nil, nil
+        local work = hunt.containerWork
+        if work and work.stage == "get" and not work.waiting then hunt.containerWork = nil end
+        if hunt.scoutScan then hunt.scoutScan.discard = true end
+    end
     if monsterKeywords[name] then
         -- The last room view may predate the kill that produced this corpse.
         hunt.strippedCorpses[name] = (hunt.strippedCorpses[name] or 0) + 1
         if name == "wild snarling beast" or name == "snarling wild beast" then rememberSnarlingCorpses() end
         if hunt.inScope and (hunt.stripEnabled or hunt.lootEnabled) then
-            hunt.corpse, hunt.needsLook, hunt.cavernBodies = nil, true, nil
+            hunt.corpse, hunt.needsLook, hunt.inspectBodies = nil, true, nil
         end
     end
     return peerCorpse ~= nil
@@ -2343,7 +2389,12 @@ local function maySelectLoot(item, word)
     return false
 end
 
+function hunt.isDepositBox(name)
+    return name and name:match("%f[%a]safety[%s%-]+deposit%s+box%f[%A]") ~= nil
+end
+
 function hunt.isFixedGroundLoot(name)
+    if hunt.isDepositBox(name) then return true end
     if (name == "bar" or name == "wet bar") and hunt.inWetBar() then return true end
     local fixed = hunt.fixedGroundLoot[hunt.room]
     return fixed and fixed[name] == true
@@ -2407,7 +2458,7 @@ local function containerInfo(description)
         name = base
     end
     local keyword = objectKeywords[name] or name:match("%f[%a]([a-z][a-z0-9'-]*)$")
-    local backpack = name:match("%f[%a]backpacks?%f[%A]") ~= nil or keyword == "backpack"
+    local backpack = name:match("%f[%a]backpacks?%f[%A]") ~= nil or keyword == "backpack" or hunt.isDepositBox(name)
     if containerKeywords[keyword] or backpack then return name, keyword, state, backpack end
 end
 
@@ -2977,7 +3028,7 @@ function hunt.lightenLairInventory(packing)
         if type(source.count) == "number" then
             local rejected = packing.rejectedNests[source.name] or {}
             for _, target in ipairs(bags) do
-                if target ~= source and type(target.count) == "number" and target.count < 5
+                if target ~= source and type(target.count) == "number"
                     and not (target.name == packing.active and packing.full)
                     and not (packing.retired and packing.retired[target.name])
                     and not rejected[target.name]
@@ -3133,6 +3184,10 @@ local function observeGroundPickup(line, prompt)
     elseif pending.name and refused and not inventoryFull and not notFound then
         hunt.lootMisses[pending.name] = { exhausted = true }
         if lower == "hmmm, it appears to be stuck in place!" then hunt.rememberFixedGroundLoot(pending.name) end
+    elseif notFound and pending.contested then
+        -- The object was taken while our get was queued. Don't teach the
+        -- shared selector catalog that a valid word failed.
+        hunt.pickupTried[pending.keyword], hunt.needsLook = nil, true
     elseif notFound and pending.name then
         if not pending.interleaved and sharedLootWords and sharedLootWords.reject then
             sharedLootWords.reject("pickup", pending.name, word)
@@ -3234,7 +3289,8 @@ function hunt.recordLairBagCount(name, count)
     packing.pressureChecked = nil
     if name == packing.active then
         packing.itemCount = count
-        if type(count) == "number" and count >= 5 then packing.full = true end
+        -- Item count ranks nesting candidates. Only the server knows
+        -- whether a given item fits the remaining slots, size and weight.
     end
     return true
 end
@@ -3544,9 +3600,15 @@ local function observeContainerWork(line, prompt)
     elseif stage == "nest" or stage == "stow dagger" or stage == "pack item" or stage == "stow locked" then
         local stored, outer = lowered:match("^you place (.+) within (.+)%.$")
         local full = lowered:find("too heavy to put in", 1, true)
+            or lowered:find("too heavy to fit", 1, true) or lowered:find("too much weight", 1, true)
+            or lowered:find("too heavy for", 1, true) or lowered:find("cannot fit", 1, true)
+            or lowered:find("would exceed", 1, true) and (lowered:find("weight", 1, true) or lowered:find("capacity", 1, true))
+            or lowered:find("can't hold", 1, true) or lowered:find("cannot hold", 1, true)
+            or lowered:find("too much to put", 1, true) or lowered:find("too much for", 1, true)
+            or lowered:find("no more room", 1, true) or lowered:find("too heavy.", 1, true)
             or lowered:find("won't fit", 1, true) or lowered:find("too large", 1, true)
             or lowered:find("too big", 1, true) or lowered:find("is full", 1, true)
-            or lowered:find("not enough room", 1, true) or lowered == "sorry, but that cannot hold anything else."
+            or lowered:find("not enough room", 1, true) or lowered:find("maximum capacity", 1, true)
         local storageClosed = stage == "stow locked" and lowered:match("^it's closed[.!]$")
         local missing = lowered:match('^you have no "([^"]+)" in your inventory!$')
         if hunt.packedLoot(line) then
@@ -3702,6 +3764,33 @@ local function observeContainerWork(line, prompt)
     hunt.lootReadyAt = getEpoch() + settings.lootReplyDelay
 end
 
+function hunt.observeOtherPickup(description)
+    local label = groundLootName(description)
+    local word = groundLootKeyword(label)
+    if word == "coin" then
+        -- A selector cannot distinguish denominations or multiple piles.
+        hunt.confirmedStripLoot = nil
+        if hunt.loot.coin then hunt.checkLoot = true end
+        removeQueuedPickup("coin")
+    elseif hunt.loot[word] == label then
+        removeQueuedPickup(word)
+    end
+    local pending = hunt.pickupRequest
+    if pending and (pending.name == label or pending.keyword == word) then pending.contested = true end
+    removeGroundItem(description)
+    hunt.removeGroundContainer(description)
+    local name = containerInfo(description)
+    for index, drop in ipairs(hunt.orkContainers) do
+        if drop.name == name then table.remove(hunt.orkContainers, index); break end
+    end
+    local work = hunt.containerWork
+    if work and work.stage == "get" and not work.waiting and work.name == name then
+        hunt.containerWork, hunt.needsLook = nil, true
+    end
+    hunt.stripWindow = nil
+    if hunt.stripReply then hunt.stripReply.contested = true end
+end
+
 local function scanLoot(line)
     if hunt.grindTurning then
         if not hunt.readingRoom or not (hunt.grindCoinsEnabled or hunt.grindItemsEnabled) then return end
@@ -3714,24 +3803,19 @@ local function scanLoot(line)
         and line:match("^you strip the .+'s body%.$") or line:match("^you strip the .-ork's body%.$")) then
         fresh.confirmed = true
     end
-    local taken = not hunt.grindTurning and line:match("^.+ just picked up (.+)%.$")
-    if taken then
-        removeGroundItem(taken)
-        hunt.removeGroundContainer(taken)
-        local name = containerInfo(taken)
-        for index, drop in ipairs(hunt.orkContainers) do
-            if drop.name == name then table.remove(hunt.orkContainers, index); break end
-        end
-    end
     local drop = not hunt.grindTurning and hunt.lastAction == "strip" and line:match("^you find its (.-)[.!]$")
     if drop then
         local label = groundLootName(drop)
+        local strip = hunt.stripReply
+        if strip and strip.drops then strip.drops[#strip.drops + 1] = label end
         if isFoodOrDrink(label) then return end
         local name, keyword, state, backpack = containerInfo(drop)
         if backpack then return end
         local nest = hunt.nestsLootContainers()
         local rogueLoot = fresh and fresh.rogueLoot
         if rogueLoot and label:match("%f[%a]dagger$") then rogueLoot.dagger = label end
+        if name and hunt.crystalCavern(hunt.roomTitle, hunt.room) and
+            (hunt.isFixedGroundLoot(name) or hunt.discardedContainers[name] or hunt.autoDroppedLoot[name]) then return end
         if hunt.itemsEnabled and name and state ~= "broken"
             and (nest or hunt.inOrkLair(hunt.room) or hunt.lastKey == "ork" or hunt.lastKey and hunt.lastKey:match(" ork$")) then
             removeQueuedPickup(keyword)
@@ -3860,7 +3944,7 @@ local function handleDeath(line)
     if fallen and hunt.attackReply and combatantIdentity(fallen) == hunt.attackReply.identity then
         hunt.attackReply, hunt.attackReplyMisses = nil, 0
     end
-    if not line:match("^But the .+ is dead!$") then
+    if not line:match("^But the .+ is dead!$") and not hunt.verifyBodies() then
         hunt.stripTried = {}
     end
     if noviceDeath or line:match("^But the .-novice mercenary is dead!$") then hunt.yardCombat = nil end
@@ -4934,6 +5018,10 @@ local function onOutput(line)
     local now = getEpoch()
     if line == "The dragon dart explodes into tiny sparks!" or line == "** Command Queue Cleared."
         or line:match("^%* Type%-ahead queue full") then hunt.dragonDartUntil = nil end
+    -- Local events can arrive between the title and exits of a remote view.
+    if hunt.observeCorpseStrip(line) then return end
+    local taken = not hunt.grindTurning and line:match("^.+ just picked up (.+)%.$")
+    if taken then hunt.observeOtherPickup(taken); return end
     if hunt.scoutResyncAt then
         if line:match("^%[([%a][^%]]*)%]$") or line:match("^Obvious paths:") or line:match("^Obvious exits:") then
             hunt.scoutResyncAt = now + settings.scoutDrainDelay
@@ -4977,10 +5065,19 @@ local function onOutput(line)
     local delay = tonumber(line:match("^%[([%d.]+) sec%. delay%]$"))
     local strip = hunt.stripReply
     if strip then
-        if line:match("^You strip the .+'s body%.$") then
+        local stripped = line:match("^You strip the (.+)'s body%.$")
+        if stripped then
             strip.began, hunt.retrying.strip = true, nil
+            if strip.expected and strip.expected == normalized(stripped):gsub("^%d+%a+ ", "")
+                and hunt.crystalCavern(hunt.roomTitle, hunt.room) then
+                strip.drops = {}
+            end
         elseif (strip.began and delay) or line:match("^I don't think the .+ appreciates that!$")
             or line == "I don't see what you are referring to." or line == "You must stand up first!" then
+            if delay and delay > 0 and strip.drops and strip.drops[1] and not strip.contested then
+                strip.untilAt = now + delay
+                hunt.stripWindow = strip
+            end
             hunt.stripReply, hunt.retrying.strip = nil, nil
         elseif line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full") then
             hunt.stripTried[strip.selector], hunt.stripReply = nil, nil
@@ -5019,6 +5116,7 @@ local function onOutput(line)
     end
     local queueChanged = line == "** Command Queue Cleared." or line:match("^%* Type%-ahead queue full")
     if queueChanged then
+        hunt.stripWindow = nil
         hunt.postureReply = nil
         if hunt.rangeReply or hunt.attackReply then
             hunt.rangeReply, hunt.attackReply = nil, nil
@@ -5126,7 +5224,7 @@ local function onOutput(line)
 
     local exits = line:match("^Obvious paths:%s*(.*)$") or line:match("^Obvious exits:%s*(.*)$")
     local prompt = line == ">" or line:match("^%[%d+%] %d+/%d+ hp, %d+/%d+ ftg >$")
-    hunt.observeCavernBody(line, prompt)
+    hunt.observeInspectBody(line, prompt)
     if hunt.observeChaseInspect(line, prompt) then return end
     if not hunt.grindTurning then
         if wasAtReserve and hunt.lootInventoryCount and hunt.lootInventoryCount < 24 then
@@ -5165,7 +5263,7 @@ local function onOutput(line)
             hunt.roomHealers = healers or {}
             for _, name in ipairs(names or {}) do hunt.arrivedPlayers[normalized(name)] = nil end
             if resting or not hunt.sawOtherPlayer then hunt.restingRoomPlayers = resting or {} end
-            if hunt.inScope then
+            if hunt.inScope and not hunt.peerRefresh then
                 hunt.currentRoomMobs = hunt.mobList
                 parseMobList(hunt.mobList or "")
                 if not hunt.grindTurning and hunt.snarlingCorpses[hunt.room] then rememberSnarlingCorpses() end
@@ -5207,7 +5305,6 @@ local function onOutput(line)
         return
     end
 
-    if hunt.observeCorpseStrip(line) then return end
     if hunt.readingRoom and hunt.playerList and not hunt.playerList:match("%.$") then
         if #hunt.playerList + #line <= 4096 then hunt.playerList = hunt.playerList .. " " .. line end
         return
@@ -5429,7 +5526,13 @@ local function onOutput(line)
             if stripped > 0 then hunt.strippedCorpses[name] = stripped - 1 end
             if name == "wild snarling beast" or name == "snarling wild beast" then rememberSnarlingCorpses() end
             if hunt.lastAction == "strip" or (hunt.crystalCavern(hunt.roomTitle, hunt.room) and not hunt.skipAreaMob(name, false, true)) then
-                hunt.stripTried = {}
+                if hunt.verifyBodies() then
+                    for selector, body in pairs(hunt.bodySlots) do
+                        if body.name == name then hunt.stripTried[selector] = nil end
+                    end
+                else
+                    hunt.stripTried = {}
+                end
             elseif stripped == 0 or not (hunt.stripEnabled or hunt.lootEnabled) then
                 return
             end
@@ -5482,23 +5585,24 @@ function hunt.stop(reason)
 end
 
 local function lookRoom(now)
+    hunt.peerRefresh = nil
     hunt.needsLook, hunt.roomClear, hunt.lookDeadline = false, false, now + settings.roomReplyTimeout
     issue("look", 1, "look")
 end
 
 function hunt.pickupStripCoins()
-    if not (hunt.coinsEnabled and hunt.confirmedStripLoot and hunt.loot.coin) then return false end
+    if hunt.peerRefresh or not (hunt.coinsEnabled and hunt.confirmedStripLoot and hunt.loot.coin) then return false end
     hunt.confirmedStripLoot, hunt.loot.coin, hunt.pickupTried.coin = nil, nil, true
     sendGroundPickup("coin", "coin")
     return true
 end
 
 local function stripCorpse()
-    local corpse = hunt.corpse
-    if not hunt.grindTurning and hunt.crystalCavern(hunt.roomTitle, hunt.room) then
-        local body = hunt.cavernBodies and hunt.cavernBodies[1]
+    local corpse, expected = hunt.corpse
+    if hunt.inspectBodies or hunt.verifyBodies() then
+        local body = hunt.inspectBodies and hunt.inspectBodies[1]
         if not body or body.selector ~= corpse or hunt.needsLook then
-            hunt.corpse, hunt.cavernBodies, hunt.needsLook = nil, nil, true
+            hunt.corpse, hunt.inspectBodies, hunt.needsLook = nil, nil, true
             return
         end
         if not body.confirmed then
@@ -5506,7 +5610,7 @@ local function stripCorpse()
             issue("look at " .. corpse, settings.actionReplyDelay, "inspect body")
             return
         end
-        hunt.cavernBodies = nil
+        expected, hunt.inspectBodies = body.name, nil
     end
     hunt.corpse = nil
     if hunt.grindTurning then
@@ -5526,12 +5630,14 @@ local function stripCorpse()
         end
     end
     issue("strip " .. corpse, 5.25, "strip", corpse)
+    if hunt.stripReply then hunt.stripReply.expected = expected end
     hunt.needsLook = true
 end
 
 function hunt.deferPacking()
-    return hunt.target and not hunt.roomClear and not hunt.gearInventoryFull
-        and (hunt.lootInventoryCount or 0) < 24
+    if hunt.gearInventoryFull or (hunt.lootInventoryCount or 0) >= 24 then return false end
+    return (hunt.target and not hunt.roomClear)
+        or (hunt.crystalCavern(hunt.roomTitle, hunt.room) and next(hunt.loot) ~= nil)
 end
 
 local function lootOrkContainer(now, beforeLook)
@@ -5673,6 +5779,73 @@ local function lootOrkContainer(now, beforeLook)
     work.waiting = now + settings.lootReplyTimeout
     sendLootCommand(command, "container loot", work.keyword)
     return true
+end
+
+-- Use one type-ahead slot only for a drop confirmed by our own strip.
+-- Leave the server delay intact and wait for the ordinary pickup reply.
+function hunt.queueCavernPickup(now, data)
+    local strip = hunt.stripWindow
+    hunt.stripWindow = nil
+    if now >= strip.untilAt or hunt.lastAction ~= "strip" or not hunt.lootEnabled or not hunt.stripEnabled
+        or not hunt.inScope or hunt.peerRefresh or not hunt.target or hunt.livingMobCount < 1
+        or hunt.roomObscured or hunt.unparsedMobList or hunt.hasPet or hunt.readingRoom or hunt.lookDeadline
+        or hunt.pendingDirection or hunt.scoutScan or hunt.lowHealthRetreat or hunt.heartRecovery or hunt.crowdEscape
+        or hunt.knockedDown or hunt.lyingDown or sitting or tonumber(data.position) ~= 0
+        or hunt.postureReply or hunt.treatReply or hunt.recovering or hunt.refreshInventory
+        or hunt.pickupRequest or hunt.containerWork or hunt.lootSwap or hunt.daylightShield
+        or now < hunt.lootReadyAt then return end
+    local occupied, groupmates, healer = roomOccupied()
+    if occupied or (hunt.walk and ((hunt.monLimitEnabled and hunt.livingMobCount > hunt.monLimit)
+        or (hunt.livingMobCount >= settings.crowdRetreatAt and hunt.groupCrowdApplies(groupmates, healer)))) then return end
+
+    -- Without a new room view, neither an old floor match nor a second
+    -- matching drop can safely be assigned an ordinal.
+    local function unique(name, word)
+        for _, item in ipairs(hunt.groundGear) do
+            if maySelectLoot(item, word) then return false end
+        end
+        local found = false
+        for _, item in ipairs(strip.drops) do
+            if maySelectLoot(item, word) then
+                if found or item ~= name then return false end
+                found = true
+            end
+        end
+        return found
+    end
+    local space = hunt.itemsEnabled and not hunt.gearInventoryFull
+        and hunt.lootInventoryCount and hunt.lootInventoryCount < 24
+    local fresh, drop = hunt.freshOrkDrops, hunt.orkContainers[1]
+    if space and fresh and fresh.confirmed and not fresh.checked and drop and drop.fromStrip
+        and not fresh.onGround[drop.keyword] and not hunt.ignoredContainerKeywords[drop.keyword]
+        and not hunt.discardedContainers[drop.name] and not hunt.autoDroppedLoot[drop.name]
+        and chooseLootWord(drop.name, drop.keyword) == drop.keyword and unique(drop.name, drop.keyword) then
+        lootOrkContainer(now, true)
+    elseif hunt.confirmedStripLoot then
+        hunt.pickupStripCoins()
+    elseif space then
+        local best
+        for _, name in ipairs(strip.drops) do
+            local keyword = lootKeyword(name, true)
+            if keyword and hunt.loot[keyword] == name and not containerInfo(name)
+                and not hunt.autoDroppedLoot[name] and not hunt.ignoredContainerKeywords[keyword]
+                and not name:match("%f[%a]quivers?%f[%A]") then
+                local word, value = chooseLootWord(name, keyword), valueForLoot(name)
+                local cost = value and value.cost or 0
+                if word and unique(name, word) and (not best or cost > best.cost) then
+                    best = { name = name, keyword = keyword, word = word, cost = cost }
+                end
+            end
+        end
+        if best then
+            removeQueuedPickup(best.keyword)
+            hunt.pickupTried[best.keyword] = true
+            sendGroundPickup(best.word, best.keyword, best.name)
+        end
+    end
+    local deadline = math.max(hunt.textReadyAt, hunt.gmcpReadyAt) + settings.lootReplyTimeout
+    if hunt.pickupRequest then hunt.pickupRequest.deadline = deadline end
+    if hunt.containerWork and hunt.containerWork.waiting then hunt.containerWork.waiting = deadline end
 end
 
 function hunt.packLairLoot(now)
@@ -5860,6 +6033,15 @@ local function lootNext(now, stripFirst)
     if pick("coin") then return true end
     if hunt.itemsEnabled then
         if hunt.orkContainers[1] and hunt.orkContainers[1].fromStrip and lootOrkContainer(now) then return true end
+        if hunt.crystalCavern(hunt.roomTitle, hunt.room) and not hunt.gearInventoryFull then
+            local best = bestRoomLoot()
+            if best and pick(best.keyword, best.name, best.word) then return true end
+            -- Newly stripped gear may not yet have a catalog value.
+            for _, name in ipairs(hunt.groundGear) do
+                local keyword = hunt.strippedItems[name] and lootKeyword(name, true)
+                if keyword and hunt.loot[keyword] == name and pick(keyword) then return true end
+            end
+        end
         if hunt.savedBags[1] and not hunt.deferPacking() and not hunt.containerWork and not hunt.breakBagsEnabled then
             hunt.containerWork = table.remove(hunt.savedBags, 1)
             if lootOrkContainer(now) then return true end
@@ -7112,6 +7294,7 @@ local function tick()
     if fatigue and fatigue >= settings.combatFatigue then
         hunt.strengthenSucceeded = false
     end
+    if hunt.stripWindow and now >= hunt.readyAt then hunt.queueCavernPickup(now, data) end
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
     if hunt.postureReply then
         if now >= hunt.postureReply.deadline then hunt.resync("posture", hunt.postureReply.kind, now) end
@@ -7123,16 +7306,16 @@ local function tick()
         end
         return
     end
-    local body = hunt.cavernBodies and hunt.cavernBodies[1]
+    local body = hunt.inspectBodies and hunt.inspectBodies[1]
     if body and body.deadline then
         if now < body.deadline then return end
         -- A completed description can lack a prompt. An incomplete reply
         -- cannot safely be assigned to the next body.
         if body.fighting and not body.list then
             hunt.stripTried[body.selector] = true
-            hunt.nextCavernBody()
+            hunt.nextInspectBody()
         else
-            hunt.cavernBodies, hunt.corpse = nil, nil
+            hunt.inspectBodies, hunt.corpse = nil, nil
         end
     end
     if hunt.stripReply then
@@ -7141,7 +7324,8 @@ local function tick()
         end
         return
     end
-    if hunt.heartRecovery and hunt.recoverHeartInPlace(name, health) then return end
+    if hunt.heartRecovery and not hunt.pickupRequest and not (hunt.containerWork and hunt.containerWork.waiting)
+        and hunt.recoverHeartInPlace(name, health) then return end
     local yardPending = hunt.weaponPractice and hunt.weaponPractice.pending
     if yardPending then
         if now >= yardPending.deadline then
@@ -7381,7 +7565,7 @@ local function tick()
         hunt.retryTargetAt, hunt.needsLook = nil, true
     end
     local fresh = hunt.freshOrkDrops
-    if canLoot and hunt.itemsEnabled and hunt.inScope
+    if canLoot and hunt.itemsEnabled and hunt.inScope and not hunt.peerRefresh
         and (hunt.containerWork or (fresh and fresh.confirmed and not fresh.checked and hunt.orkContainers[1]
             and not fresh.onGround[hunt.orkContainers[1].keyword])) then
         if lootOrkContainer(now, true) then return end
@@ -7835,7 +8019,7 @@ end
 local function updateHuntLoot()
     hunt.lootEnabled = hunt.coinsEnabled or hunt.itemsEnabled
     if not hunt.running or hunt.grindTurning then return end
-    if not hunt.coinsEnabled then hunt.loot.coin = nil end
+    if not hunt.coinsEnabled then hunt.loot.coin, hunt.confirmedStripLoot = nil, nil end
     if not hunt.itemsEnabled then
         for keyword in pairs(hunt.loot) do
             if keyword ~= "coin" then hunt.loot[keyword] = nil end
@@ -7929,7 +8113,7 @@ local huntToggles = {
         status = function() return hunt.stripEnabled and "Corpse stripping on." or "Corpse stripping off." end,
         changed = function(enabled)
             if not hunt.running or hunt.grindTurning then return end
-            hunt.cavernBodies = nil
+            hunt.inspectBodies = nil
             if enabled then hunt.needsLook = true else hunt.corpse = nil end
         end,
     },
@@ -8361,6 +8545,9 @@ local ok, err = pcall(function()
         command = normalized(command)
         local verb = command:match("^%a+")
         local direction = shortDirections[command] or command
+        -- A manual command may have used the available type-ahead slot.
+        hunt.stripWindow = nil
+        if hunt.stripReply and hunt.stripReply.began then hunt.stripReply.contested = true end
         local swap = hunt.daylightShield
         if hunt.running and swap and swap.stage and not swap.sending
             and (verb == "get" or verb == "put" or verb == "wear" or verb == "ready" or verb == "remove"

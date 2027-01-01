@@ -450,6 +450,159 @@ elseif arg[3]=="south" then
  sight(nil,false,"south* west.")
  assert(not engine.cavernReturn)
  nextCommand("west")
+elseif arg[3]=="groupstrip" then
+ gmcp.Room.Info={name="Beast's Nest",num=5849}
+ local first="You see the 1st wild snarling beast corpse"
+ local pair=first.." and the 2nd wild snarling beast corpse."
+ local peer="Vasha strips the wild snarling beast's body."
+ local function inspect(loot)
+  line("It looks like a large wild snarling beast.")
+  line("It looks like a wild, smelly, dirty beast with wirey hair and a vicious temperament.")
+  line("It appears to be dead.")
+  line("Fighting it alone would be an even match.")
+  if loot then line("It is also carrying the following item:");line("  Some silver coins") end
+  line(">")
+ end
+ line("Vasha is following you.");line("Attack strategy set to: Frenzied")
+ start("brawl");entry.run("strip on");view(pair)
+ nextCommand("look at beast");inspect(true)
+ line(peer);line(peer)
+ nextCommand("look");view(pair)
+ nextCommand("look at beast");inspect(false)
+ nextCommand("look at 2 beast");inspect(true)
+ nextCommand("strip 2 beast")
+ line("You strip the wild snarling beast's body.");line("[3 sec. delay]")
+ nextCommand("look");view(pair);noSend(1)
+ -- A peer can strip while an older look is still arriving.
+ line("[Beast's Nest]");line(first..".");line(peer);line("Obvious paths: west.");line(">")
+ nextCommand("look");view(pair);noSend(1)
+ reset();line("You leave the group.")
+ start("brawl");entry.run("strip on");view(first..".")
+ nextCommand("strip beast")
+ reset();start("brawl");entry.run("strip on");view(pair)
+ line(peer);nextCommand("look");view(pair)
+ nextCommand("look at beast")
+ line("It looks like a large wild snarling beast.");line("It appears to be dead.")
+ line(peer);line("It is also carrying the following item:");line("  Some silver coins");line(">")
+ nextCommand("look");view(pair)
+ nextCommand("look at beast");inspect(false)
+ nextCommand("look at 2 beast");inspect(false)
+ view(pair);noSend(2)
+ -- When a duplicate vanishes, the previously empty first slot can be new.
+ view(first..".");nextCommand("look at beast");inspect(true);nextCommand("strip beast")
+ reset();start("brawl");entry.run("strip on");view(first..".")
+ line(peer);nextCommand("look")
+ -- A second strip predates the title of the outstanding look.
+ line(peer);noSend(0.25);view(first..".")
+ nextCommand("look");view(first..".");nextCommand("look at beast");inspect(false);noSend(1)
+elseif arg[3]=="peerscout" then
+ gmcp.Room.Info={name="Crystal Cavern",num=10657}
+ start("brawl");entry.run("strip on");entry.run("walk on");entry.run("scout on")
+ local function room(list)
+  line("[Crystal Cavern]")
+  if list then line("You see "..list..".") end
+  line("Obvious paths: east west.");line(">")
+ end
+ room()
+ local before=#sent;step(1)
+ assert(#sent==before+2 and engine.scoutScan)
+ line("[Crystal Cavern]")
+ line("Vortex strips the wide-eyed crazed miner's body.")
+ line("The wide-eyed crazed miner turns to dust.")
+ line("A closed smooth iron chest is here.")
+ line("Obvious paths: east west.");noSend(0.25)
+ room("the 1st turquoise crystalline spider")
+ nextCommand("look")
+ entry.run("walk off")
+ room("the 1st turquoise crystalline spider corpse")
+ assert(not engine.orkContainers[1])
+ nextCommand("look at spider")
+ line("He looks like an average turquoise crystalline spider.")
+ line("He appears to be dead.");line("He is also carrying the following item:");line("  A closed sack")
+ line("Vortex strips the turquoise crystalline spider's body.")
+ nextCommand("look");room();noSend(1)
+elseif arg[3]=="stripqueue" or arg[3]=="stripguards" then
+ snapshot.stale=true
+ gmcp.Room.Info={name="Crystal Cavern",num=10657}
+ local corpse="You see the 1st turquoise crystalline spider corpse"
+ local mixed=corpse.." and the 2nd turquoise crystalline spider."
+ local function inspect(item)
+  line("He looks like an average turquoise crystalline spider.")
+  line("He appears to be dead.");line("Fighting him alone would be suicide.")
+  if item then line("He is also carrying the following item:");line("  A "..item) end
+  line(">")
+ end
+ local function setup(item,count,alone)
+  reset();start("brawl");entry.run("loot on");engine.lootInventoryCount=count
+  view(alone and corpse.."." or mixed)
+  nextCommand("look at spider");inspect(item)
+  nextCommand("strip spider")
+  line("You strip the turquoise crystalline spider's body.")
+  line("You find its "..item..".")
+ end
+ local function delay() line("[4 sec. delay]");line(">") end
+ local box="closed nicked titanium box"
+ local coffer="closed gold coffer"
+ if arg[3]=="stripqueue" then
+  setup(box,8);noSend(0.5);delay()
+  noSend(0.03);expected("get box",0.125)
+  line("The 3rd turquoise crystalline spider just picked up a "..box..".")
+  line(">");noSend(1);noSend(4);noSend(7)
+  line('I see no "box" in the room!');nextCommand("look");view(mixed)
+  nextCommand("punch 2nd spider")
+  line("You punch at the 2nd turquoise crystalline spider!")
+  line("The 2nd turquoise crystalline spider just died.")
+  nextCommand("look");view(corpse.." and the 2nd turquoise crystalline spider corpse.")
+  nextCommand("look at 2 spider");inspect(nil)
+  assert(not engine.corpse)
+  setup(coffer,9);line("You find its silver coins.")
+  line("Vortex is following you.");line("In the area is Vortex the Drake.")
+  line("Attack strategy set to: Frenzied");delay()
+  vitals.roundtime=4;skills();expected("get coffer",0.25)
+  vitals.roundtime=0;skills()
+  line("Vortex just picked up some silver coins.")
+  line("You pick up a "..coffer..".");line(">")
+  noSend(2);nextCommand("look");view(mixed);nextCommand("punch 2nd spider")
+  setup("bronze battle-axe",10);delay();expected("get batt",0.25)
+  line("You pick up a bronze battle-axe.");line(">");noSend(2);nextCommand("look")
+  setup("mining pick",10);delay();expected("get mining",0.25)
+  line("The 2nd turquoise crystalline spider just picked up a mining pick.")
+  noSend(5);line('I see no "mining" in the room!');nextCommand("look")
+  assert(not engine.lootMisses["mining pick"])
+  setup("silver coins",9);delay();expected("get coin",0.25)
+  line(">");noSend(5);line("You pick up 75 silver coins.");nextCommand("look")
+ else
+  setup(box,nil);delay();noSend(2);nextCommand("inventory")
+  setup(box,24);engine.gearInventoryFull=true;delay();noSend(2)
+  setup(box,8,true);delay();noSend(2)
+  setup(box,8);line("Stranger just entered from the west.");delay();noSend(2)
+  setup(coffer,8);delay()
+  line("The 2nd turquoise crystalline spider just picked up a "..coffer..".")
+  noSend(2);nextCommand("look")
+  setup("silver coins",8);delay()
+  line("Vasha just picked up some silver coins.");noSend(2);nextCommand("look")
+  setup("silver coins",8);delay()
+  line("The 2nd turquoise crystalline spider just picked up 37 silver coins.");noSend(2);nextCommand("look")
+  setup(box,8);line("You find its closed iron box.");delay();noSend(2)
+  setup(box,8);line("Vortex strips the turquoise crystalline spider's body.");delay();noSend(2);nextCommand("look")
+  setup(box,8);vitals.position=2;delay();noSend(2)
+  setup("broken box",8);delay();noSend(2)
+  setup("backpack",8);line("You find its barrel of water.");delay();noSend(2)
+  setup(box,8);entry.run("loot items off");delay();noSend(2)
+  setup(box,8);vitals.hp=40;delay();noSend(2)
+  setup(box,8);delay();line("** Command Queue Cleared.");noSend(2)
+  setup(box,8);delay();send("health");noSend(2)
+  setup(box,8);engine.rememberFixedGroundLoot("nicked titanium box");delay();noSend(2)
+ end
+elseif arg[3]=="loosefirst" then
+ gmcp.Room.Info={name="Crystal Cavern",num=10657}
+ start("brawl");entry.run("loot on");engine.lootInventoryCount=12
+ view("A mining pick and a bronze battle-axe are here.")
+ nextCommand("get batt")
+ line("You pick up a bronze battle-axe.");line(">")
+ nextCommand("get mining")
+ line("You pick up a mining pick.");line(">")
+ nextCommand("inventory")
 elseif arg[3]=="spiderloot" then
  snapshot.stale=true
  gmcp.Room.Info={name="Crystal Cavern",num=10657}
@@ -547,6 +700,7 @@ elseif arg[3]=="spiderbags" then
   nextCommand("put "..name:match("%S+$").." in pouch")
   line("You place the closed "..name.." within your open flowery lionskin pouch.")
  end
+ nextCommand("put ork in pouch");line("Sorry, but that cannot hold anything else.")
  nextCommand("put pouch in sack")
  line("You place the open flowery lionskin pouch within your open sack.")
  nextCommand("look in sack");line("Inside the open sack you see an open flowery lionskin pouch.")
@@ -932,7 +1086,7 @@ elseif arg[3]=="limits" then
  expected("skill",2)
  noSend(9)
  assert(not engine.running)
-elseif arg[3]=="nest" then
+elseif arg[3]=="nest" or arg[3]=="biggerbag" then
  start("brawl")
  entry.run("loot on")
  local function inv()
@@ -947,7 +1101,16 @@ elseif arg[3]=="nest" then
  nextCommand("look");view()
  inv()
  nextCommand("look in pouch")
+ assert(engine.isDepositBox("safety-deposit box") and engine.isDepositBox("safety deposit box"))
  line("Inside the open dirty lionskin pouch you see 5 acorns.")
+ nextCommand("put flanged in pouch")
+ if arg[3]=="biggerbag" then
+  line("You place the steelwood handled iron flanged mace within your open dirty lionskin pouch.")
+  assert(engine.lairLoot.itemCount==6 and not engine.lairLoot.full and #engine.lairLoot.pending==0)
+  print("PASS",arg[3],table.concat(sent,", "))
+  return
+ end
+ line("Sorry, but that's too heavy to put in there.")
  inv()
  nextCommand("open basket");line("You open the closed reed basket.")
  nextCommand("get coin from basket");line([[I don't see any "coin" in there!]])
