@@ -2982,10 +2982,23 @@ function hunt.nestAllowed(source, destination)
     return not a or not b or a <= b
 end
 
-function hunt.rejectPair(p, source, destination)
+-- These are item-specific size replies, not limits on every sack or box.
+hunt.packFits = {
+    ["two-handed longspear"] = {
+        ["crafted hemp sack"] = false,
+        ["scuffed steelwood box"] = false,
+        ["large enchanting bearskin pouch"] = true,
+    },
+}
+
+function hunt.rejectPair(p, source, destination, bulky)
     p.rejectedNests = p.rejectedNests or {}
     p.rejectedNests[source] = p.rejectedNests[source] or {}
     p.rejectedNests[source][destination] = true
+    if bulky then
+        p.bulky = p.bulky or {}
+        p.bulky[source] = true
+    end
 end
 
 -- Only complete, unambiguous carried rows are ever used for a put.
@@ -3017,27 +3030,41 @@ function hunt.planPacking(p)
     local pressure = (hunt.lootInventoryCount or 0) > 20
     local function openBag(b)
         return {name=b.name, keyword=b.keyword, nest=true, lair=true,
-            lairAdopt=true, pickedState="closed", stage="inventory"}
+            lairAdopt=true, pickedState="closed", coinTakes=0, stage="inventory"}
     end
     local function selectBag(b)
         p.active, p.itemCount = b.name, b.count
         if b.count == nil then return {name=b.name, selector=b.selector, nest=true, stage="inspect bag"} end
     end
-    local function destination(source, nesting, hard)
+    local function destination(source, nesting, hard, preferred)
         local rejected = p.rejectedNests[source] or {}
-        local chosen
-        for _, b in ipairs(bags) do
-            if b.hard == hard and not b.full and not rejected[b.name] and (not nesting or hunt.nestAllowed(source,b.name)) then
-                if not nesting and b.name == p.active then return b end
-                if not chosen or (nesting and (tonumber(b.count) or 0) < (tonumber(chosen.count) or 0)) then chosen = b end
-            end
+        local fits = not nesting and hunt.packFits[source]
+        local function eligible(b)
+            if b.hard ~= hard or b.full or rejected[b.name] or (fits and fits[b.name] == false) then return false end
+            if preferred == "large" and b.keyword ~= "chest" and b.keyword ~= "coffer" then return false end
+            if preferred == "known" and not (fits and fits[b.name]) then return false end
+            return not nesting or hunt.nestAllowed(source,b.name)
         end
+        local function choose(list)
+            local chosen, best
+            for _, b in ipairs(list) do
+                if eligible(b) then
+                    local score = b.name == p.active and 1 or 0
+                    if preferred == "large" then
+                        -- Contents and weight vary. Prefer the larger labeled size,
+                        -- but only a server reply can confirm that the item fits.
+                        score = b.name:match("^large ") and 2 or b.name:match("^small ") and 0 or 1
+                    elseif nesting then
+                        score = -(tonumber(b.count) or 0)
+                    end
+                    if not chosen or score > best then chosen, best = b, score end
+                end
+            end
+            return chosen
+        end
+        local chosen = choose(bags)
         if chosen then return chosen end
-        for _, b in ipairs(closed) do
-            if b.hard == hard and not rejected[b.name] and (not nesting or hunt.nestAllowed(source,b.name)) then
-                return b, true
-            end
-        end
+        return choose(closed), true
     end
     -- Count only for ranking. Five things in a chest do not prove that it is full.
     if pressure and #bags + #closed > 1 then
@@ -3069,7 +3096,13 @@ function hunt.planPacking(p)
         local selector, word, row = hunt.lairPackSelector(p.inventory,item)
         if not selector then table.remove(p.pending,i)
         else
-            local b, open = destination(item.name,false,false)
+            local b, open
+            if hunt.packFits[item.name] or (p.bulky and p.bulky[item.name]) then
+                -- A failed fit redirects just this item. Keep smaller loot in soft bags.
+                b, open = destination(item.name,false,true,"large")
+                if not b and hunt.packFits[item.name] then b, open = destination(item.name,false,false,"known") end
+            end
+            if not b then b, open = destination(item.name,false,false) end
             if not b then b, open = destination(item.name,false,true) end
             if b then
                 if open then return openBag(b) end
@@ -3598,18 +3631,20 @@ local function observeContainerWork(line, prompt)
         if (work.daggerInterleaved and prompt) or hunt.countLairBagItem(work, lowered) then nextStage = "done" end
     elseif stage == "nest" or stage == "stow dagger" or stage == "pack item" then
         local stored, outer = lowered:match("^you place (.+) within (.+)%.$")
-        local full = lowered:find("too heavy to put in", 1, true)
+        local heavy = lowered:find("too heavy to put in", 1, true)
             or lowered:find("too heavy to fit", 1, true) or lowered:find("too much weight", 1, true)
-            or lowered:find("too heavy for", 1, true) or lowered:find("cannot fit", 1, true)
+            or lowered:find("too heavy for", 1, true) or lowered:find("too heavy.", 1, true)
+        local full = heavy
             or lowered:find("would exceed", 1, true) and (lowered:find("weight", 1, true) or lowered:find("capacity", 1, true))
             or lowered:find("can't hold", 1, true) or lowered:find("cannot hold", 1, true)
             or lowered:find("too much to put", 1, true) or lowered:find("too much for", 1, true)
-            or lowered:find("no more room", 1, true) or lowered:find("too heavy.", 1, true)
+            or lowered:find("no more room", 1, true)
             or lowered:find("is full", 1, true)
             or lowered:find("not enough room", 1, true) or lowered:find("maximum capacity", 1, true)
         local tooSmall = lowered:find("too small to hold", 1, true) or lowered:find("too small to fit", 1, true)
             or lowered:find("too small for", 1, true) or lowered:find("too large", 1, true)
             or lowered:find("too big", 1, true) or lowered:find("won't fit", 1, true)
+            or lowered:find("cannot fit", 1, true)
         local storageClosed = lowered:match("^it's closed[.!]$")
         local missing = lowered:match('^you have no "([^"]+)" in your inventory!$')
         if hunt.packedLoot(line) then
@@ -3655,7 +3690,7 @@ local function observeContainerWork(line, prompt)
             if stage == "pack item" then
                 if (full or tooSmall or storageClosed) and not stored then
                     local p = hunt.lairLoot
-                    hunt.rejectPair(p, work.packItem.name, work.name)
+                    hunt.rejectPair(p, work.packItem.name, work.name, tooSmall or heavy)
                     if not tooSmall then
                         p.retired = p.retired or {}
                         p.retired[work.name] = true

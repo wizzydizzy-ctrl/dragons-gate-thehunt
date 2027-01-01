@@ -1240,6 +1240,101 @@ elseif arg[3]=="limits" then
  expected("skill",2)
  noSend(9)
  assert(not engine.running)
+elseif arg[3]=="longspear" or arg[3]=="chestcoins" or arg[3]=="lockedchest" or arg[3]=="bulky"
+    or arg[3]=="waitfordrop" or arg[3]=="largechest" then
+ snapshot.stale=true
+ start("brawl")
+ entry.run("loot on")
+ local which=arg[3]
+ local sack,box,pouch="crafted hemp sack","scuffed steelwood box","large enchanting bearskin pouch"
+ local chest,coffer="large shiny titanium chest","bronze coffer"
+ local spear,mace="two-handed longspear","steelwood handled iron flanged mace"
+ local function report()
+  nextCommand("inventory")
+  line("Items equipped:")
+  line("A copper armor [33.0 lbs] (body armor)")
+  line("A grey sash of Unknown [0.2 lbs] (on belt)")
+  line("Items carried:")
+  line("An open large leather backpack [17.8 lbs]")
+  line("An open crafted hemp sack [1.5 lb]")
+  line("An open scuffed steelwood box [5.1 lbs]")
+  if which~="waitfordrop" then line("An open large enchanting bearskin pouch [8.6 lbs]") end
+  if which=="bulky" or which=="lockedchest" then line("An open bronze coffer [1.5 lb]") end
+  if which=="chestcoins" or which=="lockedchest" then line("A closed large shiny titanium chest [7.7 lbs]") end
+  if which=="largechest" then
+   line("An open small bronze chest [1.0 lb]")
+   line("An open large shiny titanium chest [7.5 lbs]")
+  end
+  if which=="bulky" then line("A steelwood handled iron flanged mace [2.5 lbs]")
+  else line("A two-handed longspear [5.0 lbs]") end
+  line("A steelwood handled iron flanged mace [2.5 lbs]")
+  line("Your inventory totals 68.5 lbs.");line(">")
+ end
+ local function put(item,key,dest,outer)
+  nextCommand("put "..key.." in "..dest)
+  line("You place the "..item.." within your open "..outer..".")
+ end
+ local function inspectSack()
+  nextCommand("look in sack");line("Inside the open crafted hemp sack you see a quiver of painted yew arrows.")
+ end
+ nextCommand("look");view()
+ report()
+ local p=engine.lairLoot
+ if which=="longspear" then
+  nextCommand("look in pouch");line("Inside the open large enchanting bearskin pouch you see a worn leather money belt.")
+  put(spear,"longspear","pouch",pouch)
+  put(mace,"flanged","pouch",pouch)
+ elseif which=="largechest" then
+  nextCommand("look in 2 chest");line("There is nothing inside that.")
+  put(spear,"longspear","2 chest",chest)
+  inspectSack();put(mace,"flanged","sack",sack)
+ elseif which=="waitfordrop" then
+  inspectSack();put(mace,"flanged","sack",sack)
+  assert(#p.pending==1 and p.pending[1].name==spear and not engine.planPacking(p))
+  view("A closed large shiny titanium chest is here.")
+  nextCommand("get chest");line("You pick up a closed large shiny titanium chest.")
+  nextCommand("inventory");line("Items equipped:");line("Items carried:")
+  line("An open crafted hemp sack [4.0 lbs]");line("An open scuffed steelwood box [5.1 lbs]")
+  line("A two-handed longspear [5.0 lbs]");line("A closed large shiny titanium chest [7.7 lbs]")
+  line("Your inventory totals 21.8 lbs.")
+  nextCommand("open chest");line("You open the closed large shiny titanium chest.")
+  nextCommand("get coin from chest");line([[I don't see any "coin" in there!]])
+  nextCommand("look in chest");line("There is nothing inside that.")
+  put(spear,"longspear","chest",chest)
+ elseif which=="bulky" then
+  inspectSack();nextCommand("put flanged in sack")
+  line("It's too small to hold something that large!")
+  nextCommand("look in coffer");line("There is nothing inside that.")
+  put(mace,"flanged","coffer",coffer)
+  assert(p.rejectedNests[mace][sack] and not p.retired[sack])
+  nextCommand("put flanged in coffer")
+  line("It's too small to hold something that large!")
+  nextCommand("look in pouch");line("There is nothing inside that.")
+  put(mace,"flanged","pouch",pouch)
+ else
+  if which=="lockedchest" then
+   nextCommand("look in coffer");line("There is nothing inside that.")
+   nextCommand("put longspear in coffer");line("It's too small to hold something that large!")
+  end
+  report()
+  nextCommand("open chest")
+  if which=="lockedchest" then
+   line("It's locked.")
+   nextCommand("look in pouch");line("There is nothing inside that.")
+   put(spear,"longspear","pouch",pouch)
+   put(mace,"flanged","pouch",pouch)
+  else
+   line("You open the closed large shiny titanium chest.")
+   nextCommand("get coin from chest");line("You remove 1 gold coin from your open large shiny titanium chest.")
+   nextCommand("get coin from chest");line("You remove 8 silver coins from your open large shiny titanium chest.")
+   nextCommand("look in chest");line("There is nothing inside that.")
+   put(spear,"longspear","chest",chest)
+   inspectSack();put(mace,"flanged","sack",sack)
+  end
+ end
+ assert(#p.pending==0 and engine.running and not engine.containerWork)
+ assert(not table.concat(sent,","):match("backpack"))
+ view(mob);nextCommand("punch golem")
 elseif arg[3]=="softfirst" or arg[3]=="oversized" or arg[3]=="squeeze" or arg[3]=="nesttimeout" or arg[3]=="trychest" then
  snapshot.stale=true
  start("brawl")
