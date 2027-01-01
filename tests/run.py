@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-CASES = "rank cavern posture dragon vigor heart stats packing retry bags reserve limits nest".split()
+CASES = "rank cavern spiderbags spiderloot south defaults posture dragon vigor heart stats packing retry bags reserve limits nest".split()
 
 
 def main(archive):

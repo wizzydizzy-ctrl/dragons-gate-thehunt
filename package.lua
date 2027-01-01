@@ -113,6 +113,7 @@ local savedFields = {
     grindGroupEnabled = "boolean", grindAttackEnabled = "boolean",
     grindStripEnabled = "boolean", grindCoinsEnabled = "boolean", grindItemsEnabled = "boolean",
 }
+if name == "TheHunt" then savedFields.walkPreference = "boolean" end
 local defaults = {}
 local settingsKey
 
@@ -188,7 +189,11 @@ engine = makeEngine({ name = name, data = data, game = game, claim = claim, load
     vigorPreferences = vigorPreferences, saveVigor = saveVigor,
     sharedLootWords = DGSharedLootWords })
 for field in pairs(savedFields) do defaults[field] = engine[field] end
-if name == "TheHunt" then loadSettings() end
+if name == "TheHunt" then
+    -- Apply only to missing values. Explicit profile choices always win.
+    defaults.walkPreference, defaults.scoutEnabled, defaults.groupEnabled = true, true, true
+    loadSettings()
+end
 
 local function character()
     local char = gmcp and gmcp.Char or {}

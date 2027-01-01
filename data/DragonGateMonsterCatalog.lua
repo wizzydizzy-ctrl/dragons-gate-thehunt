@@ -3,6 +3,7 @@ return {
     ["turquoise crystalline spider"] = "spider",
     ["amethyst crystalline spider"] = "spider",
     ["matron crystalline spider"] = "spider",
+    ["wide-eyed crazed miner"] = "miner",
     ["silver golem"] = "golem",
     ["gnomish tinkerer"] = "tinkerer",
     ["grave robber"] = "robber",

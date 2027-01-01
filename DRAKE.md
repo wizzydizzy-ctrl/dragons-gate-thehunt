@@ -49,6 +49,7 @@ thehunt coins on
 thehunt monlimit 1
 thehunt monlimit on
 thehunt scout off
+thehunt walk off
 thehunt status
 ```
 
@@ -62,7 +63,7 @@ thehunt start
 
 TheHunt looks around, chooses a supported target and closes the distance if needed. Against an ork you should see `claw ork`. You can check `thehunt status` without interrupting combat. Use `thehunt stop` to end the hunt.
 
-**Movement matters.** Ordinary walking starts off. TheHunt can still pursue a fleeing target or leave because of low HP or too many monsters. Once you're comfortable, use `thehunt scout on` and then `thehunt walk on` during a hunt.
+**Movement matters.** New profiles have walking, scouting and group combat on. The setup above turns all three off for the first hunt. TheHunt can still pursue a fleeing target or leave because of low HP or too many monsters. Once you're comfortable, use `thehunt scout on` and then `thehunt walk on` during a hunt.
 
 ## 4. How recovery works
 
@@ -114,7 +115,7 @@ Use either `wset` or `thehunt wset` before the style. TheHunt saves your choice 
 | `thehunt healup` | Toggles routine healing after combat. |
 | `thehunt monlimit 3` | Sets the maximum number of living monsters. The default is three. Changing the number leaves the switch as it was. |
 | `thehunt monlimit on` / `off` | Enables or disables automatic retreat above that number. At a limit of three, four triggers retreat. Following a leader suppresses this retreat. |
-| `thehunt walking` / `thehunt walk` | Toggles automatic travel during an active hunt. Ordinary walking avoids immediate backtracking where possible. |
+| `thehunt walking` / `thehunt walk` | Sets and saves automatic travel, including before starting. Ordinary walking avoids immediate backtracking where possible. |
 | `thehunt scout` | Looks down exits before walking and favors player-free rooms with more eligible targets within the saved limit, even if retreat is off. Drakes can scout at night. |
 | `thehunt area auto` | Detects supported patrols. Use after starting. `thehunt area` shows the current area. |
 | `thehunt area oak` | Uses the loaded map to patrol Oak Woods, Woodland Clearing and Large Grassland Clearing. |
@@ -139,7 +140,7 @@ TheHunt skips collared pets, ambiguous pet targets and Mercenary instructors. It
 
 | Command | Effect |
 | --- | --- |
-| `thehunt group` | Toggles combat with confirmed groupmates. Use the game command `show follow` to refresh the group. TheHunt finishes group fights before looting and waits for seated members. |
+| `thehunt group` | Toggles combat with confirmed groupmates. Use the game command `show follow` to refresh the group. TheHunt collects enabled drops between targets and waits for seated members before moving. |
 | `thehunt healer Kiki` | Identifies a group healer whose title hides the class. Replace Kiki with their name. `thehunt healer off` clears it and `thehunt healer` shows it. |
 | `thehunt share Kiki` | Allows one named player in your current room until you leave or stop. Use after starting. |
 | `thehunt share on` / `off` | Allows anyone present or restores the normal player checks. Sharing resets off at the next fresh start. |
