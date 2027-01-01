@@ -64,6 +64,7 @@ This setting affects your own runic Vigor. It leaves attack spells, group suppor
 
 - `thehunt status` shows settings and current activity. The short form `thehunt stat` still works.
 - `thehunt debug` shows the target, last command, what the script is waiting for, time remaining when known, pending loot, and the most recent recovery attempt.
+- If an inventory report is incomplete, TheHunt retries the loot check once. A second failure pauses item pickup and packing for this hunt. Combat, stripping and coin pickup keep their own settings. Check `inventory` and use `thehunt items on` to retry. A carried-only report works when both weapon and shield are unready and the listed weights add up to the total.
 - `thehunt stats` shows the latest session, including after stopping. Starting a new hunt resets the totals. Kills count deaths seen in the room, so a teammate's kill can count. HP regained includes natural recovery. Skill uses come from decreases in the HUD's remaining uses at the same skill level.
 
 Estimated profit per hour uses the change in your coin balance plus the estimated resale value of retained pickups, divided by elapsed hours. If no balance is available, the estimate uses collected coins. Known items use half the catalog price. Unpriced items are counted separately. Actual sale prices and haggling can change the result.

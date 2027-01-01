@@ -2315,10 +2315,14 @@ local function readTacticalRank(line)
     end
 end
 
+function hunt.itemLootActive()
+    return hunt.itemsEnabled and not hunt.inventoryPaused
+end
+
 local function queuePickup(keyword, fresh, name)
     if keyword == "coin" then
         if not hunt.coinsEnabled then return end
-    elseif not hunt.itemsEnabled or (name and hunt.autoDroppedLoot[name]) then return end
+    elseif not hunt.itemLootActive() or (name and hunt.autoDroppedLoot[name]) then return end
     local misses = name and hunt.lootMisses[name]
     if misses and misses.exhausted then return end
     if fresh then hunt.pickupTried[keyword] = nil end
@@ -2861,14 +2865,46 @@ function hunt.rigidLoot(keyword)
 end
 
 function hunt.lairPacking()
-    if not hunt.itemsEnabled or not hunt.nestsLootContainers() then return end
+    if not hunt.itemLootActive() or not hunt.nestsLootContainers() then return end
     hunt.lairLoot = hunt.lairLoot or { pending = {} }
     return hunt.lairLoot
 end
 
+-- Characters wearing nothing can receive just "Items carried:" and the total.
+-- Only trust that shorter format when both hands and the weight agree. Never
+-- infer a safe item ordinal from a missing section or an interrupted scan.
+function hunt.validLootReport(scan, line, carried)
+    if not carried or scan.daggerInterleaved or scan.invalidReport then return false end
+    if scan.sawEquipped then return true end
+    local data = vitals()
+    local total = tonumber(line:match("^your inventory totals ([%d.]+) lbs?%.$"))
+    return data.weapon_readied == false and data.shield_readied == false
+        and total and math.abs((scan.carriedWeight or 0) - total) < 0.001
+end
+
+function hunt.incompleteLootReport(now)
+    local countOnly = hunt.lootSwap and hunt.lootSwap.countOnly
+    hunt.lootSwap, hunt.swapTarget, hunt.containerWork = nil, nil, nil
+    hunt.retrying.inventory, hunt.retrying.container = nil, nil
+    hunt.lootInventoryCount, hunt.refreshInventory = nil, nil
+    if hunt.lairLoot then hunt.lairLoot.inventory, hunt.lairLoot.scanned = nil, nil end
+    if not hunt.itemLootActive() then return end
+    if not hunt.inventoryRetry then
+        hunt.inventoryRetry, hunt.refreshInventory = true, countOnly
+        hunt.lootReadyAt = now + 1
+        hunt.lastRecovery = "Inventory incomplete. Retrying once."
+    else
+        hunt.inventoryPaused = true
+        hunt.lastRecovery = "Item pickup and packing paused. Check inventory, then use thehunt items on to retry."
+        hunt.freshOrkDrops, hunt.rogueStow, hunt.orkContainers, hunt.lootOrder = nil, nil, {}, {}
+        for key in pairs(hunt.loot) do if key ~= "coin" then hunt.loot[key] = nil end end
+    end
+    message(hunt.lastRecovery)
+end
+
 function hunt.reconcileLairInventory(work)
     local packing = hunt.lairLoot
-    if work.daggerInterleaved or not work.sawEquipped or not work.readingCarried then return end
+    if not work.inventoryComplete then return end
     hunt.lootInventoryCount, hunt.gearInventoryFull = work.count, work.count >= 24
     packing.inventory = work.packInventory
     if not packing.active or not hunt.lairBagSelector(packing.inventory,packing.active) then
@@ -3386,7 +3422,7 @@ local function protectedDrop(name, row)
 end
 
 function hunt.checkLootCapacity(now)
-    if hunt.lootInventoryCount ~= nil then return false end
+    if not hunt.itemLootActive() or hunt.lootInventoryCount ~= nil then return false end
     hunt.lootSwap = { stage = "scan", countOnly = true, items = {},
         deadline = now + settings.lootReplyTimeout }
     sendLootCommand("inventory", "loot inventory")
@@ -3499,17 +3535,16 @@ local function observeLootSwap(line, now)
     if swap.stage == "scan" then
         local section = lower:match("^items (equipped):$") or lower:match("^items (carried):$")
         if section then
+            if swap.section and (swap.section == "carried" or section == "equipped") then swap.invalidReport = true end
             swap.section = section
             if section == "equipped" then swap.sawEquipped = true end
             return
         end
-        if not swap.section then return end
         if lower:match("^your inventory totals ") then
-            if not swap.sawEquipped or swap.section ~= "carried" then
-                hunt.lootSwap = nil
-                return
+            if not hunt.validLootReport(swap, lower, swap.section == "carried") then
+                return hunt.incompleteLootReport(now)
             end
-            hunt.retrying.inventory = nil
+            hunt.retrying.inventory, hunt.inventoryRetry = nil, nil
             local count = swap.count or 0
             hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
             if swap.yardInventory then
@@ -3526,6 +3561,12 @@ local function observeLootSwap(line, now)
         end
         local item, slot = gearReplacement.inventoryItem(lower)
         if item then
+            if not swap.section then swap.invalidReport = true; return end
+            if swap.section == "carried" then
+                local weight = tonumber(lower:match("%[([%d.]+)%s+lbs?%]"))
+                if not weight then swap.invalidReport = true; return end
+                swap.carriedWeight = (swap.carriedWeight or 0) + weight
+            end
             local name = groundLootName(item)
             local quantity = tonumber(item:match("^(%d+)%s+")) or 1
             swap.count = (swap.count or 0) + quantity
@@ -3599,15 +3640,22 @@ local function observeContainerWork(line, prompt)
         end
     elseif stage == "inventory" then
         if lowered == "items equipped:" or lowered == "items carried:" then
+            if work.reading and (work.readingCarried or lowered == "items equipped:") then work.invalidReport = true end
             work.reading = true
             work.readingCarried = lowered == "items carried:"
             if not work.readingCarried then work.sawEquipped = true end
+        elseif not work.reading and work.packInventory and lowered:match("^your inventory totals ") then
+            return hunt.incompleteLootReport(getEpoch())
+        elseif not work.reading and lowered:match("%[[%d.]+%s+lbs?%]") then
+            work.invalidReport = true
         elseif work.reading then
             local item, weight = lowered:match("^(.-)%s+%[([%d%.]+)%s+lbs?%]")
             if item then
                 local itemName = groundLootName(item)
                 local name, keyword, state, backpack = containerInfo(item)
                 local quantity = tonumber(item:match("^(%d+)%s+")) or 1
+                if not tonumber(weight) then work.invalidReport = true; return end
+                if work.readingCarried then work.carriedWeight = (work.carriedWeight or 0) + tonumber(weight) end
                 if work.packInventory then
                     work.packInventory[#work.packInventory + 1] = { name = itemName, bag = name,
                         keyword = keyword, state = state, backpack = backpack, quantity = quantity,
@@ -3657,7 +3705,11 @@ local function observeContainerWork(line, prompt)
                     end
                 end
             elseif lowered:match("^your inventory totals ") or (prompt and not work.packInventory) then
-                work.inventoryComplete = work.sawEquipped and work.readingCarried and not work.daggerInterleaved
+                work.inventoryComplete = hunt.validLootReport(work, lowered, work.readingCarried)
+                if work.packInventory then
+                    if not work.inventoryComplete then return hunt.incompleteLootReport(getEpoch()) end
+                    hunt.inventoryRetry = nil
+                end
                 if work.combinedProbe and work.inventoryComplete then
                     hunt.reconcileLairInventory(work)
                     hunt.lairLoot.scanned = true
@@ -3937,7 +3989,7 @@ local function scanLoot(line)
         if rogueLoot and label:match("%f[%a]dagger$") then rogueLoot.dagger = label end
         if name and hunt.crystalCavern(hunt.roomTitle, hunt.room) and
             (hunt.isFixedGroundLoot(name) or hunt.discardedContainers[name] or hunt.autoDroppedLoot[name]) then return end
-        if hunt.itemsEnabled and name and state ~= "broken"
+        if hunt.itemLootActive() and name and state ~= "broken"
             and (nest or hunt.inOrkLair(hunt.room) or hunt.lastKey == "ork" or hunt.lastKey and hunt.lastKey:match(" ork$")) then
             removeQueuedPickup(keyword)
             local index = 1
@@ -3949,7 +4001,7 @@ local function scanLoot(line)
         local selector = keyword or lootKeyword(label, true)
         if selector and state ~= "broken" then
             local item = selector ~= "coin" and label or nil
-            if hunt.itemsEnabled and item then hunt.strippedItems[item] = true end
+            if hunt.itemLootActive() and item then hunt.strippedItems[item] = true end
             queuePickup(selector, true, item)
             if selector == "coin" and hunt.loot.coin then hunt.confirmedStripLoot = true end
         end
@@ -4002,7 +4054,7 @@ local function scanLoot(line)
                     end
                     if hunt.nestsLootContainers() and not backpack then
                         trackedContainer = true
-                        if hunt.itemsEnabled and hunt.readingRoom and state ~= "broken"
+                        if hunt.itemLootActive() and hunt.readingRoom and state ~= "broken"
                             and not hunt.isFixedGroundLoot(name) and not isFoodOrDrink(label) then
                             hunt.recordOakGroundContainer(name, container)
                         end
@@ -5364,7 +5416,7 @@ local function onOutput(line)
                 if dropped then
                     hunt.lootMisses[groundLootName(dropped:gsub("^your%s+", ""))] = { exhausted = true }
                 end
-                if hunt.itemsEnabled then hunt.collectDrops, hunt.needsLook = true, true end
+                if hunt.itemLootActive() then hunt.collectDrops, hunt.needsLook = true, true end
             end
         end
         observeGroundPickup(line, prompt)
@@ -5765,7 +5817,7 @@ local function stripCorpse()
     else
         hunt.stripTried[corpse] = true
         hunt.confirmedStripLoot = nil
-        if hunt.itemsEnabled and (hunt.nestsLootContainers() or hunt.inOrkLair(hunt.room)
+        if hunt.itemLootActive() and (hunt.nestsLootContainers() or hunt.inOrkLair(hunt.room)
             or corpse == "ork" or corpse:match(" ork$")) then
             local present = {}
             for _, item in ipairs(hunt.groundContainers) do present[item.keyword] = true end
@@ -5786,7 +5838,7 @@ function hunt.deferPacking()
 end
 
 local function lootOrkContainer(now, beforeLook)
-    if not hunt.itemsEnabled then return false end
+    if not hunt.itemLootActive() then return false end
     local work = hunt.containerWork
     local packing = hunt.lairPacking()
     if hunt.gearInventoryFull and (not work or work.stage == "get") then return false end
@@ -5861,6 +5913,7 @@ local function lootOrkContainer(now, beforeLook)
     if stage == "get" and hunt.checkLootCapacity(now) then return true end
     if stage == "get" then command = "get " .. work.groundSelector
     elseif stage == "inventory" then
+        work.carriedWeight, work.invalidReport = nil, nil
         if work.nest then
             work.ordinals, work.matches, work.previousMatches = {}, 0, 0
             work.previousSelector, work.reading = nil, nil
@@ -5954,7 +6007,7 @@ function hunt.queueStripPickup(now, data)
         end
         return found
     end
-    local space = hunt.itemsEnabled and not hunt.gearInventoryFull
+    local space = hunt.itemLootActive() and not hunt.gearInventoryFull
         and hunt.lootInventoryCount and hunt.lootInventoryCount < 24
     local fresh, drop = hunt.freshOrkDrops, hunt.orkContainers[1]
     if space and fresh and fresh.confirmed and not fresh.checked and drop and drop.fromStrip
@@ -6087,7 +6140,7 @@ end
 local function lootNext(now, stripFirst)
     if not stripFirst and hunt.containerWork and lootOrkContainer(now) then return true end
     if hunt.stripEnabled and hunt.corpse and (not hunt.lootEnabled or (not next(hunt.loot) and not hunt.orkContainers[1]
-        and not (hunt.itemsEnabled and bestRoomLoot()))) then
+        and not (hunt.itemLootActive() and bestRoomLoot()))) then
         stripCorpse()
         return true
     end
@@ -6099,6 +6152,7 @@ local function lootNext(now, stripFirst)
         if not queued then return false end
         if type(queued) == "string" and isFoodOrDrink(queued) then removeQueuedPickup(keyword); return false end
         if keyword ~= "coin" then
+            if not hunt.itemLootActive() then return false end
             if hunt.checkLootCapacity(now) then return true end
             if hunt.gearInventoryFull then return false end
         end
@@ -6114,7 +6168,7 @@ local function lootNext(now, stripFirst)
     end
 
     if pick("coin") then return true end
-    if hunt.itemsEnabled then
+    if hunt.itemLootActive() then
         if hunt.orkContainers[1] and hunt.orkContainers[1].fromStrip and lootOrkContainer(now) then return true end
         if hunt.crystalCavern(hunt.roomTitle, hunt.room) and not hunt.gearInventoryFull then
             local best = bestRoomLoot()
@@ -7255,6 +7309,10 @@ function hunt.resync(kind, operation, now)
     -- An unanswered put may have succeeded. Re-read inventory and suppress
     -- that direction instead of repeating a stale selector or stopping combat.
     local work = hunt.containerWork
+    if (kind == "container" and operation == "inventory" and work and work.packInventory)
+        or (kind == "inventory" and operation == "scan") then
+        return hunt.incompleteLootReport(now)
+    end
     if kind == "container" and operation == "inspect bag" and work and hunt.lairLoot then
         -- A missing look reply is not evidence of free space. Bypass
         -- this container until inventory changes instead of stopping a hunt.
@@ -7694,7 +7752,7 @@ local function tick()
         hunt.retryTargetAt, hunt.needsLook = nil, true
     end
     local fresh = hunt.freshOrkDrops
-    if canLoot and hunt.itemsEnabled and hunt.inScope and not hunt.peerRefresh
+    if canLoot and hunt.itemLootActive() and hunt.inScope and not hunt.peerRefresh
         and (hunt.containerWork or (fresh and fresh.confirmed and not fresh.checked and hunt.orkContainers[1]
             and not fresh.onGround[hunt.orkContainers[1].keyword])) then
         if lootOrkContainer(now, true) then return end
@@ -7934,7 +7992,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.postureReply = previous and previous.postureReply or nil
     hunt.retrying = previous and previous.retrying or {}
     hunt.savedBags = previous and previous.savedBags or {}
-    hunt.refreshInventory = nil
+    hunt.refreshInventory, hunt.inventoryRetry, hunt.inventoryPaused = nil, nil, nil
     hunt.lastCommand, hunt.lastRecovery, hunt.exhaustedAt, hunt.lastAttackStyle = nil, nil, nil, nil
     hunt.exhaustedRetry = nil
     hunt.engagedRoom, hunt.engagedIdentity, hunt.styleFallback = nil, nil, nil
@@ -8317,6 +8375,10 @@ local grindToggles = {
 }
 
 local function setHuntToggle(toggle, enabled)
+    if toggle.field == "itemsEnabled" and (hunt.inventoryPaused or hunt.inventoryRetry) then
+        hunt.inventoryRetry, hunt.inventoryPaused = nil, nil
+        if enabled and hunt.running then hunt.needsLook = true end
+    end
     if hunt[toggle.field] == enabled then return end
     hunt[toggle.field] = enabled
     if toggle.changed then toggle.changed(enabled) end
@@ -8410,7 +8472,7 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Monster limit", hunt.monLimitEnabled }
         rows[#rows + 1] = { "Max living monsters", hunt.monLimit }
         rows[#rows + 1] = { "Coin pickup", hunt.coinsEnabled }
-        rows[#rows + 1] = { "Item pickup", hunt.itemsEnabled }
+        rows[#rows + 1] = { "Item pickup", active and hunt.inventoryPaused and "Paused (inventory)" or hunt.itemsEnabled }
         rows[#rows + 1] = { "Break empty loot bags", hunt.breakBagsEnabled }
         rows[#rows + 1] = { "Corpse stripping", hunt.stripEnabled }
         rows[#rows + 1] = { "Heal up to 85%", hunt.healUpEnabled }

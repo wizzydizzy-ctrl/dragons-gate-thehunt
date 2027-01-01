@@ -128,6 +128,63 @@ if arg[3]=="defaults" then
  reset()
  entry.run("start","thehunt")
  assert(not engine.walk and not engine.groupEnabled and not engine.scoutEnabled)
+elseif arg[3]=="carriedonly" or arg[3]:match("^inventory") then
+ local test=arg[3]
+ gmcp.Char.Status={name="Tester",class="Drake",race="Dragon"}
+ event("gmcp.Char.Status")
+ snapshot.stale=true
+ vitals.shield_readied=test=="inventoryunsafe"
+ entry.run("walk off","thehunt");entry.run("scout off","thehunt")
+ entry.run("group off","thehunt")
+ entry.run("wset claws","thehunt")
+ entry.run("start","thehunt")
+ view()
+ local function carried()
+  line("Items carried:")
+  line("  A wooden torch [1.0 lb]")
+  line("  A closed large leather backpack [12.0 lbs]")
+  line("Your inventory totals 13.0 lbs.")
+  line(">")
+ end
+ local function incomplete()
+  if test=="inventorytimeout" then noSend(13)
+  elseif test=="inventoryunsafe" then carried()
+  elseif test=="inventorycapacity" then
+   line("Items carried:");line("A ring [0.2 lbs]");line("Your inventory totals 40.0 lbs.")
+  else
+   line("Items equipped:");line("A ring [0.2 lbs] (on hand)");line("Your inventory totals 0.2 lbs.")
+  end
+ end
+ if test=="inventorycapacity" then
+  entry.run("breakbags on","thehunt")
+  engine.refreshInventory=true
+ end
+ nextCommand("inventory")
+ if test=="carriedonly" then
+  carried()
+  assert(engine.lootInventoryCount==2 and #engine.lairLoot.inventory==2)
+  for _=1,32 do noSend(0.25) end
+ else
+  incomplete()
+  assert(engine.inventoryRetry and not engine.inventoryPaused)
+  noSend(0.5)
+  nextCommand("inventory")
+  if test=="inventoryretry" then
+   line("Items equipped:");carried()
+   assert(not engine.inventoryRetry and engine.lootInventoryCount==2)
+  else
+   incomplete()
+   assert(engine.inventoryPaused and engine.itemsEnabled and not engine.lootInventoryCount)
+   for _=1,32 do noSend(0.25) end
+   view("Some silver coins are here.")
+   nextCommand("get coin");line("You pick up 4 silver coins.")
+   nextCommand("look");view(mob)
+   nextCommand("claw golem")
+   entry.run("items on","thehunt")
+   assert(engine.itemLootActive() and not engine.inventoryRetry)
+  end
+ end
+ assert(engine.running)
 elseif arg[3]=="crowd" then
  snapshot.stale=true
  gmcp.Room.Info={name="Crystal Cavern",num=10657}
