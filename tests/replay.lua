@@ -14,18 +14,22 @@ function tempTimer(_, handler) timers[#timers+1]=handler; return #timers end
 function killTimer(id) timers[id]=false end
 function tempRegexTrigger(_, fn) trigger=trigger or fn; return 42 end
 function killTrigger() end
-function tempAlias() return 65 end
+local wsetHandler
+function tempAlias(_, handler) wsetHandler=handler; return 65 end
 function killAlias() end
 function registerAnonymousEventHandler(name,fn) handlers[#handlers+1]={name,fn}; return #handlers end
 function killAnonymousEventHandler(id) handlers[id]=false end
 function getMudletVersion() return "5.1.2" end
 lfs = {mkdir=function() return true end, attributes=function() return "directory" end}
+local savedVigor
 yajl = {
     to_value=function(bytes)
+        if bytes=="vigor-test" then return savedVigor end
         local saved=bytes:match('"huntStance":"(%a+)"')
         return saved and {["monitanian:fighter:"]={huntStance=saved}} or {}
     end,
     to_string=function(settings)
+        if settings.tester then savedVigor=settings; return "vigor-test" end
         local profile=settings["monitanian:fighter:"] or {}
         return '{"monitanian:fighter:":{"huntStance":"'..(profile.huntStance or "auto")..'"}}'
     end,
@@ -202,6 +206,83 @@ elseif arg[3]=="dragon" then
  line("[3 sec. delay]");noSend(5)
  line("The dragon dart explodes into tiny sparks!")
  nextCommand("invoke 1 at golem")
+elseif arg[3]=="vigor" then
+ gmcp.Char.Status={name="Tester",class="Drake",race="Dragon"}
+ event("gmcp.Char.Status")
+ snapshot.age=9
+ matches={"wset claws","claws",""}
+ wsetHandler()
+ assert(claws and not weapon and engine.wsetMode=="claws")
+ entry.run("wset bite","thehunt")
+ assert(bite and not claws)
+ entry.run("wset claws","thehunt")
+ state.spells={known=true,items={{number=1,name="dragon dart"},{number=2,name="dragon vigor"},{number=3,name="dragon vigor"}}}
+ state.runes={items={{name="Dragon",remaining=53},{name="Vigor",remaining=45}}}
+ local function check(value,enabled,slot)
+  entry.run("vigor "..value,"thehunt")
+  local active,number=engine.vigorPreference(gmcp.Char.Status.name)
+  assert(active==enabled and number==slot,notices[#notices])
+ end
+ local function combat(fatigue,command)
+  reset()
+  vitals.fatigue=fatigue
+  state.runes_read_at=now
+  start("claws",mob)
+  nextCommand(command)
+ end
+ check("status",true,nil)
+ entry.run("vig 3","thehunt")
+ check("status",true,3)
+ assert(notices[#notices]:lower():find("3 %(dragon vigor%)"))
+ entry.run("status","thehunt")
+ assert(notices[#notices]:find("Vigor slot") and notices[#notices]:find("Self Vigor"))
+ combat(10,"invoke 3 at Tester")
+ check("off",false,3)
+ combat(10,"claw golem")
+ check("",true,3)
+ check("0",true,3)
+ check("-2",true,3)
+ check("2.5",true,3)
+ check("2 at other",true,3)
+ check("1",true,1)
+ combat(10,"claw golem")
+ assert(table.concat(notices," "):find("no eligible Vigor"))
+ check("auto",true,nil)
+ combat(10,"invoke 2 at Tester")
+ check("2",true,2)
+ combat(11,"claw golem")
+ combat(10,"invoke 2 at Tester")
+ reset()
+ send("forget 2")
+ state.runes_read_at=now
+ vitals.fatigue=10
+ start("claws",mob)
+ nextCommand("info runespells")
+ line(">You have prepared the following corridors...")
+ line("  2          Dragon dart         (dart    )[N] 78")
+ line("  3          Dragon vigor        (vig     )[N] 23")
+ line(">")
+ nextCommand("claw golem")
+ check("status",true,2)
+ assert(notices[#notices]:find("check info runespells"))
+ check("3",true,3)
+ combat(10,"invoke 3 at Tester")
+ reset()
+ check("2",true,2)
+ check("off",false,2)
+ gmcp.Char.Status.name="Other"
+ event("gmcp.Char.Status")
+ check("status",true,nil)
+ check("3",true,3)
+ gmcp.Char.Status.name="Tester"
+ event("gmcp.Char.Status")
+ check("status",false,2)
+ assert(loadfile(arg[1]))()
+ entry=DGCombatPackages.entries.TheHunt
+ entry.run("vigor status","thehunt")
+ assert(notices[#notices]:find("OFF, slot 2"))
+ entry.run("vigor on","thehunt")
+ assert(notices[#notices]:find("ON, slot 2"))
 elseif arg[3]=="heart" then
  gmcp.Char.Status={name="Tester",class="Cleric",race="Leuian",subclass="Heart"}
  state.spells={known=true,items={{number=2,name="vigor touch"}}}
@@ -226,6 +307,13 @@ elseif arg[3]=="heart" then
  vitals.hp=180;skills()
  line("[5 sec. delay]");noSend(5)
  nextCommand("stand")
+ reset()
+ state.spells.items[2]={number=7,name="vigor touch"}
+ state.runes_read_at=now
+ vitals.fatigue=14
+ entry.run("vigor 7","thehunt")
+ start("brawl",mob)
+ nextCommand("invoke 7 at Tester")
 elseif arg[3]=="stats" then
  vitals.gold=2;vitals.silver=60
  start("brawl",mob)

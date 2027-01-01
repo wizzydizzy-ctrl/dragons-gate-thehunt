@@ -93,6 +93,16 @@ if not config.localData then
 end
 
 local settings = readJSON("settings.json")
+-- Prepared spell numbers belong to the character, even for two Drakes with the same build.
+local vigorPreferences = name == "TheHunt" and readJSON("vigor.json") or {}
+local function saveVigor(key, enabled, slot)
+    local previous = vigorPreferences[key]
+    vigorPreferences[key] = { enabled = enabled, slot = slot }
+    if writeJSON("vigor.json", vigorPreferences) then return true end
+    vigorPreferences[key] = previous
+    return false
+end
+
 local profiles = data.DragonGateCombatProfiles
 local engine
 local savedFields = {
@@ -175,6 +185,7 @@ if data.DragonGateLootWords and not (DGSharedLootWords and DGSharedLootWords.rej
     DGSharedLootWords = data.DragonGateLootWords()
 end
 engine = makeEngine({ name = name, data = data, game = game, claim = claim, loadSettings = loadSettings, statusBox = coreClient.call("statusBox", makeStatusBox()), version = package.version, stance = (coreClient.module("makeStance", makeStance))(),
+    vigorPreferences = vigorPreferences, saveVigor = saveVigor,
     sharedLootWords = DGSharedLootWords })
 for field in pairs(savedFields) do defaults[field] = engine[field] end
 if name == "TheHunt" then loadSettings() end
@@ -250,9 +261,9 @@ end
 local switches = "on off"
 local loot = { "coins items on off", { coins = switches, items = switches } }
 local commands = "start stop status/stat stats debug help check update rollback wset turn walking/walk scout rotate monlimit group "
-    .. "share loot/looting coins items strip/stripping healup breakbags stance area targets healer"
+    .. "share loot/looting coins items strip/stripping healup breakbags stance area targets healer vigor"
 local arguments = {
-    start = "all", loot = loot, wset = styles, stance = "auto normal aggressive frenzied careful defensive",
+    vigor = "auto on off status/stat/stats", start = "all", loot = loot, wset = styles, stance = "auto normal aggressive frenzied careful defensive",
     area = "auto any oak lair", targets = "undead living/non-undead both",
     turn = switches, walking = switches, scout = switches, rotate = switches, monlimit = switches,
     group = switches, share = "on off status/stats", healer = "off",
@@ -282,7 +293,7 @@ function package.run(action, aliasName)
     if name == "GrindShield" then return engine.command(action) end
     local loaded = loadSettings()
     engine.command(action, aliasName == "cemhunt" and "cemhunt" or command)
-    if loaded and action ~= "" and action ~= "status" and action ~= "stats" and action ~= "debug"
+    if loaded and not action:match("^vigor") and action ~= "" and action ~= "status" and action ~= "stats" and action ~= "debug"
         and action ~= "help" and action ~= "start" and action ~= "stop" then
         saveSettings()
     end

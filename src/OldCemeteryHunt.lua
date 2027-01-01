@@ -8,6 +8,7 @@
 -- thehunt stance NAME Choose a hunting stance. Accepts prefixes such as fren or agg.
 -- thehunt monlimit on|off Set the monster-count retreat toggle.
 -- thehunt monlimit NUMBER Set the maximum number of living monsters to fight.
+-- thehunt vigor NUMBER|auto|on|off|status   Select the Vigor slot for this character.
 -- thehunt healer NAME|off Identify a group healer whose class is hidden by their title.
 -- thehunt turn        Toggle Turn Undead. Add on or off to set it explicitly.
 -- thehunt group       Toggle combat with confirmed groupmates present. Defaults to off.
@@ -812,10 +813,61 @@ local function bestSpells(name, state, level, prepared, counts, fatigue)
     return ranged, touch
 end
 
+function hunt.vigorPreference(name)
+    local preferences = packaged and packaged.vigorPreferences
+    local saved = preferences and preferences[normalized(name)]
+    if type(saved) ~= "table" then return true, nil end
+    return saved.enabled ~= false, validSlot(saved.slot)
+end
+
+function hunt.vigorLabel(name, slot)
+    if not slot then return "Auto" end
+    local key = normalized(name)
+    local prepared = preparedCorridors(key, characterHud(key))
+    if hunt.vigorNeedsReport or not prepared then return slot .. " (unverified)" end
+    for _, item in ipairs(prepared) do
+        if validSlot(item.number) == slot then
+            for _, record in ipairs(spellsByName[normalized(item.name)] or {}) do
+                if not record.harmful and (record.event == 21 or record.secondaryEvent == 21) then
+                    return slot .. " (" .. record.name .. ")"
+                end
+            end
+            break
+        end
+    end
+    return slot .. " (check info runespells)"
+end
+
+function hunt.configureVigor(value)
+    local _, name = vitals()
+    local key = normalized(name)
+    if key == "" then return message("Log in and wait for your character name before setting Vigor.") end
+    local enabled, slot = hunt.vigorPreference(key)
+    if value ~= "status" then
+        if value == "" then enabled = not enabled
+        elseif value == "on" or value == "off" then enabled = value == "on"
+        elseif value == "auto" then enabled, slot = true, nil
+        elseif value:match("^%d+$") and validSlot(value) then enabled, slot = true, validSlot(value)
+        else return message("Use thehunt vigor NUMBER|auto|on|off|status. Slots start at 1.") end
+        if not packaged.saveVigor(key, enabled, slot) then return message("Could not save Vigor. Keeping the previous setting.") end
+        hunt.vigorWarning = nil
+    end
+    message(name .. " self Vigor " .. (enabled and "ON" or "OFF") .. ", slot " .. hunt.vigorLabel(key, slot) .. ".")
+end
+
+function hunt.invalidateCorridors()
+    hunt.recognizedCorridors, hunt.corridorReport, hunt.corridorCharacter = nil, nil, nil
+    hunt.vigorNeedsReport = true
+end
+
 local function observeCorridors(line)
     local _, name = vitals()
     name = normalized(name)
+    if line:find("You have prepared the following corridors", 1, true) then
+        line = line:gsub("^%[%d+%] %d+/%d+ hp, %d+/%d+ ftg%s*>%s*", ""):gsub("^>%s*", "")
+    end
     if line:match("^You have prepared the following corridors%.+$") then
+        hunt.invalidateCorridors()
         hunt.corridorCharacter, hunt.corridorReport = name, {}
         return
     end
@@ -829,8 +881,10 @@ local function observeCorridors(line)
     end
     if line == "None." then report.empty = true; return end
     if (report.empty or #report > 0) and (line == ">" or line:match("^%[%d+%].*hp.*>$")
-        or line:match("^You have the following elemental runes")) then
+        or line:match("^You have the following elemental runes") or line:match("^Skill%s+Remain%s+Level$")
+        or line == "Standing in this rank is:") then
         hunt.recognizedCorridors, hunt.corridorReport = report, nil
+        hunt.vigorNeedsReport = nil
     end
 end
 
@@ -5985,7 +6039,14 @@ ensureRighteousGlobe = function()
     return false
 end
 
-local function recoverySpell(name, preferred, kind, now, fatigue, minimumWeaves)
+local function recoverySpell(name, preferred, kind, now, fatigue, minimumWeaves, forAlly)
+    local selected
+    if kind == "vigor" and not forAlly and not hunt.grindTurning then
+        local enabled
+        enabled, selected = hunt.vigorPreference(name)
+        if not enabled then return end
+        if selected and hunt.vigorNeedsReport then return nil, requestCorridors(now) end
+    end
     local state = characterHud(name)
     local level = spellcastingLevel(name, state)
     if not level then return nil, requestSpellcastingLevel(now) end
@@ -5998,12 +6059,13 @@ local function recoverySpell(name, preferred, kind, now, fatigue, minimumWeaves)
     minimumWeaves = minimumWeaves or (hunt.grindTurning and kind == "vigor" and 1 or settings.reserveWeaves)
     local eligible = spellEligibility(name, state, level, prepared)
     local effect = kind == "heal" and 19 or 21
-    local best, preferredSpell, nearMinimum
+    local best, preferredSpell, nearMinimum, matched
     for _, item in ipairs(prepared) do
         local slot = validSlot(item.number)
-        if slot then
+        if slot and (not selected or slot == selected) then
             for _, record in ipairs(spellsByName[normalized(item.name)] or {}) do
                 if (record.event == effect or record.secondaryEvent == effect) and not record.harmful and eligible(record) then
+                    if selected then matched, hunt.vigorWarning = true, nil end
                     if hunt.grindTurning and kind == "vigor" and hunt.runeFromHud then
                         for _, rune in ipairs(spellRunes[record]) do
                             if (counts[rune] or 0) <= minimumWeaves + 1 then nearMinimum = true; break end
@@ -6027,6 +6089,10 @@ local function recoverySpell(name, preferred, kind, now, fatigue, minimumWeaves)
                 end
             end
         end
+    end
+    if selected and not matched and hunt.vigorWarning ~= name .. "/" .. selected then
+        hunt.vigorWarning = name .. "/" .. selected
+        message("Slot " .. selected .. " has no eligible Vigor. Check info runespells or use thehunt vigor auto.")
     end
     if nearMinimum then
         hunt.runeRefreshNeeded = true
@@ -6239,7 +6305,7 @@ local function careForGroup(groupmates, name, profile, canCast, now)
         for _, kind in ipairs({ "heal", "vigor" }) do
             local patient = nextGroupPatient(groupmates, kind, now)
             if patient then
-                local spell, waiting = recoverySpell(name, profile[kind], kind, now)
+                local spell, waiting = recoverySpell(name, profile[kind], kind, now, nil, nil, true)
                 if waiting then return true end
                 if spell then
                     hunt.groupSpellRetry[kind][patient.key] = now + settings.spellRetry
@@ -7723,6 +7789,9 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Break empty loot bags", hunt.breakBagsEnabled }
         rows[#rows + 1] = { "Corpse stripping", hunt.stripEnabled }
         rows[#rows + 1] = { "Heal up to 85%", hunt.healUpEnabled }
+        local enabled, slot = hunt.vigorPreference(name)
+        rows[#rows + 1] = { "Self Vigor", enabled }
+        rows[#rows + 1] = { "Vigor slot", hunt.vigorLabel(name, slot) }
         if hunt.sharedRoom then rows[#rows + 1] = { "Sharing with", hunt.sharedRoom.displayName } end
         if hunt.namedHealer then rows[#rows + 1] = { "Group healer", hunt.namedHealer } end
         local party = currentParty()
@@ -7743,6 +7812,9 @@ function hunt.command(action, commandName)
         action = hunt.running and hunt.grindTurning == grindCommand and "stop" or "start"
     end
     local command, value = action:match("^(%S+) ?(.*)$")
+    if command == "vigor" and not grindCommand and packaged and packaged.saveVigor then
+        return hunt.configureVigor(value)
+    end
     local combinedLootCommand = command == "loot" or command == "looting"
     if combinedLootCommand then
         local category, setting = value:match("^(%S+) ?(.*)$")
@@ -7763,6 +7835,7 @@ function hunt.command(action, commandName)
         else
             message("thehunt toggles the session. Explicit commands: start, stop, status, stats, debug, help.\n"
                 .. "Toggles: turn, walking, scout, rotate, monlimit, group, share, loot, loot coins, loot items, strip, healup, breakbags. Add on or off to set a toggle.\n"
+                .. "Use thehunt vigor NUMBER|auto|on|off|status for your own Vigor. A bare vigor toggles it.\n"
                 .. "Use thehunt monlimit NUMBER to set the maximum living monsters.\n"
                 .. "Use thehunt stance auto|normal|aggressive|frenzied|careful|defensive. Short names work too.\n"
                 .. "Use thehunt area lair|oak|any|auto to choose a patrol area.\n"
@@ -7961,6 +8034,9 @@ local ok, err = pcall(function()
     addEvent("gmcp.Char.Status", function()
         local _, name = vitals()
         if packaged and packaged.name == "TheHunt" then packaged.loadSettings() end
+        if hunt.corridorCharacter and hunt.corridorCharacter ~= normalized(name) then
+            hunt.invalidateCorridors()
+        end
         if hunt.righteousGlobe and hunt.righteousGlobe.character ~= normalized(name) then
             hunt.righteousGlobe = nil
         end
@@ -8037,8 +8113,8 @@ local ok, err = pcall(function()
             end
         elseif hunt.pendingDirection and (command == "look" or command == "l") then
             hunt.pendingDirection.checkRoom, hunt.pendingDirection.sameRoomView = nil, nil
-        elseif command == "info runespells" then
-            hunt.recognizedCorridors, hunt.corridorReport = nil, nil
+        elseif command == "info runespells" or verb == "weave" or verb == "forget" then
+            hunt.invalidateCorridors()
         end
     end)
     addEvent("gmcp.Char.Vitals", function()
@@ -8088,6 +8164,7 @@ local ok, err = pcall(function()
         end
     end)
     addEvent("sysDisconnectionEvent", function()
+        hunt.invalidateCorridors()
         if stance then stance.reset() end
         discardRuneCounts()
         hunt.righteousGlobe = nil

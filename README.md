@@ -2,6 +2,8 @@
 
 Hunt supported Dragon's Gate monsters with class-based recovery, looting, group support, and optional walking.
 
+**[Drake setup and full command guide](DRAKE.md)** covers installation, claw combat, Dragon Vigor and a first hunt. The package provides its own `wset` alias.
+
 ## Requirements
 
 - Mudlet 5 or newer with GMCP enabled. Log in and wait for Mudlet to receive your character and vitals.
@@ -39,6 +41,16 @@ thehunt check
 thehunt update
 thehunt rollback
 ```
+
+## Choosing your Vigor slot
+
+Run `info runespells` and find the number before your prepared Vigor spell. If Dragon Vigor is in slot 2, use `thehunt vigor 2` or `thehunt vig 2`. The number turns self Vigor on and is saved separately for each character. TheHunt verifies the spell, eligibility, runes, fatigue and weapon readiness before casting. If the slot changes, set the new number or return to automatic selection.
+
+- `thehunt vigor status` shows the current choice. The status box also shows Self Vigor and Vigor slot.
+- `thehunt vigor` toggles self casts. `thehunt vigor off` and `thehunt vigor on` keep your slot.
+- `thehunt vigor auto` enables automatic selection and clears the number. This is the default.
+
+This setting affects your own runic Vigor. It leaves attack spells, group support, prayer and psychic recovery unchanged.
 
 ## Checking a hunt
 
