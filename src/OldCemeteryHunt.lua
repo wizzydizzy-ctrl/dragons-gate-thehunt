@@ -1180,6 +1180,7 @@ local function issue(command, delay, kind, key)
     end
     hunt.lastCommand = command
     if kind == "range" or kind == "attack" then
+        hunt.wanderRank = nil
         hunt.engagedRoom, hunt.engagedIdentity = hunt.room, key
     end
     hunt.readyAt = now + delay
@@ -1452,6 +1453,7 @@ end
 local function resetRoomActions()
     hunt.inspectBodies, hunt.bodySlots, hunt.southExit, hunt.freshCavernDeath = nil, {}, nil, nil
     hunt.peerStripped, hunt.peerRefresh, hunt.stripWindow = nil, nil, nil
+    hunt.wanderRank = nil
     hunt.engagedRoom, hunt.engagedIdentity = nil, nil
     if hunt.retrying then
         hunt.retrying.pickup, hunt.retrying.container, hunt.retrying.strip = nil, nil, nil
@@ -1681,6 +1683,10 @@ end
 
 local function oakTargetPriority(keyword)
     return keyword == "ork" and 1 or 2
+end
+
+function hunt.inSpiralingTunnel()
+    return not hunt.grindTurning and normalized(hunt.roomTitle):gsub("%.$", "") == "spiraling tunnel"
 end
 
 function hunt.crystalCavern(title, id)
@@ -2066,7 +2072,7 @@ local function confirmAttack(line)
     if identity ~= request.identity then return end
 
     hunt.attackReply, hunt.attackReplyMisses = nil, 0
-    request.awaiting = false
+    request.awaiting, request.openingGolem = false, nil
     if hunt.grindAction and hunt.grindAction.kind == "attack" then hunt.grindAction.began = true end
     if hunt.rejectedTargets[request.target] then
         hunt.rejectedTargets[request.target] = nil
@@ -2102,6 +2108,7 @@ local function handleFlee(line)
     if not opposites[shortDirections[wanderDirection] or wanderDirection] then wandered = nil end
     local leaving = subject or wandered or text:match("^the (.+) turns and runs out via .+!$")
     if leaving and not hunt.grindTurning then
+        hunt.wanderRank = nil
         local name = leaving:gsub("^%d+%a+ ", "")
         if hunt.skipAreaMob(name, hunt.isOakRoom(hunt.roomTitle), hunt.crystalCavern(hunt.roomTitle, hunt.room)) then return false end
     end
@@ -2150,6 +2157,10 @@ end
 local function targetAdvanced(line)
     local subject, recipient = line:lower():match("^the (.+) advances towards? ([%a'%-]+)[.!]$")
     if not subject or (recipient ~= "you" and recipient ~= normalized(hunt.character)) then return end
+    if hunt.wanderRank and hunt.wanderRank.name == subject then
+        -- An advance can close part or all of the gap before our look returns.
+        hunt.wanderRank.direction = "retry"
+    end
     local recovery = hunt.rankRecovery
     if (hunt.target and matchesTarget(subject)) or (recovery and hunt.readingRoom and not hunt.target
         and combatantIdentity(subject) == recovery.identity) then
@@ -2234,6 +2245,10 @@ local function handleRankFailure(line)
         end
     end
     if line ~= rankFailure or (hunt.lastAction ~= "attack" and hunt.lastAction ~= "turn") then return false end
+    if hunt.combatRequest and hunt.combatRequest.openingGolem then
+        hunt.combatRequest.openingGolem = nil
+        hunt.tunnelMisses = math.min(2, hunt.tunnelMisses + 1)
+    end
     if recovery and recovery.identity == hunt.targetIdentity and recovery.tried == "retry" then
         releaseRankDelay()
         return true
@@ -2285,6 +2300,7 @@ local function readTacticalRank(line)
         local count = hunt.liveCounts[hunt.targetDescription] or 0
         if matchesTarget(mob) and (count == 1 or mob:match("^%d+%a+ ")) then
             if rank == "here" then
+                if recovery.probe then hunt.tunnelMisses = 1 end
                 recovery.tried = "retry"
             else
                 recovery.pending, recovery.tacticalFirst = rank, rank
@@ -2721,6 +2737,7 @@ function hunt.readScout(line)
     return not (line:match("^The .- at you!") or line:match("^Your .+ takes %d+ points? of ")
         or line:match("^An? .+ enters, following ") or line:match("^An? .+ runs in from ")
         or line:match("^An? .+ leaps from the shadows!") or line:match("^%a.- just entered ")
+        or (hunt.inSpiralingTunnel() and line:match("^An? .+ just wandered in .+!$"))
         or line:match("^%a.- just went ") or line:match("^%[[%d.]+ sec%. delay%]$"))
 end
 
@@ -3889,7 +3906,7 @@ local function handleDeath(line)
         or line:match("^The .+ staggers and collapses in a heap, its blood staining the ground%.$")
         or line:match("^The .+ lets out a guttural moan and crashes heavily to the ground%.$")
         or line:match("^The .+ collapses to the ground a final time with a massive THUD%.$")) then return false end
-    hunt.engagedIdentity = nil
+    hunt.engagedIdentity, hunt.wanderRank = nil, nil
     if hunt.session and not dropped and not line:match("^But the ") then hunt.session.kills = hunt.session.kills + 1 end
     hunt.rejectedTargets, hunt.pickupTried = {}, {}
     local dead = golem or rogue or line:lower():match("^but the (.+) is dead!$")
@@ -5032,13 +5049,19 @@ local function onOutput(line)
         local stripped = line:match("^You strip the (.+)'s body%.$")
         if stripped then
             strip.began, hunt.retrying.strip = true, nil
-            if strip.expected and strip.expected == normalized(stripped):gsub("^%d+%a+ ", "")
-                and hunt.crystalCavern(hunt.roomTitle, hunt.room) then
+            local name = normalized(stripped):gsub("^%d+%a+ ", "")
+            if strip.expected and strip.expected == name and hunt.crystalCavern(hunt.roomTitle, hunt.room) then
                 strip.drops = {}
+            elseif hunt.inSpiralingTunnel() and (name == "silver golem" or name == "gnomish tinkerer")
+                and strip.selector:match("(%a+)$") == monsterKeywords[name] then
+                strip.tunnel, strip.drops = name, {}
             end
+        elseif strip.tunnel and line:match("^The .+ turns to dust%.$") then
+            strip.dusted = normalized(line:match("^The (.+) turns to dust%.$")):gsub("^%d+%a+ ", "") == strip.tunnel
         elseif (strip.began and delay) or line:match("^I don't think the .+ appreciates that!$")
             or line == "I don't see what you are referring to." or line == "You must stand up first!" then
-            if delay and delay > 0 and strip.drops and strip.drops[1] and not strip.contested then
+            if delay and delay > 0 and strip.drops and strip.drops[1] and not strip.contested
+                and (not strip.tunnel or strip.dusted) then
                 strip.untilAt = now + delay
                 hunt.stripWindow = strip
             end
@@ -5429,7 +5452,15 @@ local function onOutput(line)
         hunt.postureReply = nil
         standing, sitting, hunt.lyingDown, hunt.knockedDown = false, false, true, true
         hunt.rankRecovery, hunt.rangeCommand, hunt.rangeReply = nil, nil, nil
-        if hunt.lastAction == "range" then
+        if hunt.lastAction == "chase" and hunt.inSpiralingTunnel() and roomId() == hunt.room then
+            hunt.rejectChaseExit(now, true)
+        elseif hunt.lastAction == "walk" and hunt.pendingDirection and hunt.pendingDirection.checkRoom
+            and hunt.pendingDirection.room == hunt.room and roomId() == hunt.room then
+            -- We slipped before leaving. The attempted direction is still a valid exit.
+            hunt.pendingDirection, hunt.scoutScan = nil, nil
+            hunt.needsLook, hunt.lookAfter = true, now
+            releaseActionDelay()
+        elseif hunt.lastAction == "range" then
             if hunt.yardCombat and hunt.yardCombat.kind == "range" then hunt.yardCombat = nil end
             releaseRankDelay()
         end
@@ -5509,6 +5540,15 @@ local function onOutput(line)
         or line:match("^An? .+ leaps from the shadows!")
         or (not hunt.target and hunt.roomClear and (line:match("^The .+ at you!$")
             or line:match("^Your .+ takes %d+ points? of .+ damage!$"))) then
+        hunt.wanderRank = nil
+        if hunt.inSpiralingTunnel() and hunt.livingMobCount == 0 and not hunt.readingRoom then
+            local name, side, distance = line:lower():match("^an? (.-) just wandered in (.-) at (%d+) uds?!$")
+            local direction = side == "behind you" and "retreat"
+                or (side == "in front of you" or side == "front of you") and "advance"
+            if direction and tonumber(distance) > 0 and monsterKeywords[name] then
+                hunt.wanderRank = { name = name, direction = direction, expires = now + 5 }
+            end
+        end
         hunt.rejectedTargets = {}
         refreshTarget()
     end
@@ -5732,11 +5772,11 @@ end
 
 -- Use one type-ahead slot only for a drop confirmed by our own strip.
 -- Leave the server delay intact and wait for the ordinary pickup reply.
-function hunt.queueCavernPickup(now, data)
+function hunt.queueStripPickup(now, data)
     local strip = hunt.stripWindow
     hunt.stripWindow = nil
     if now >= strip.untilAt or hunt.lastAction ~= "strip" or not hunt.lootEnabled or not hunt.stripEnabled
-        or not hunt.inScope or hunt.peerRefresh or not hunt.target or hunt.livingMobCount < 1
+        or not hunt.inScope or hunt.peerRefresh or (not strip.tunnel and (not hunt.target or hunt.livingMobCount < 1))
         or hunt.roomObscured or hunt.unparsedMobList or hunt.hasPet or hunt.readingRoom or hunt.lookDeadline
         or hunt.pendingDirection or hunt.scoutScan or hunt.lowHealthRetreat or hunt.heartRecovery or hunt.crowdEscape
         or hunt.knockedDown or hunt.lyingDown or sitting or tonumber(data.position) ~= 0
@@ -5746,6 +5786,15 @@ function hunt.queueCavernPickup(now, data)
     local occupied, groupmates, healer = roomOccupied()
     if occupied or (hunt.walk and ((hunt.monLimitEnabled and hunt.livingMobCount > hunt.monLimit)
         or (hunt.livingMobCount >= settings.crowdRetreatAt and hunt.groupCrowdApplies(groupmates, healer)))) then return end
+
+    if strip.tunnel then
+        -- The body often turns to dust before the delay. Only queue coins
+        -- from this strip. Leave equipment and nesting to the next room view.
+        if hunt.inSpiralingTunnel() and hunt.pickupStripCoins() then
+            hunt.pickupRequest.deadline = math.max(hunt.textReadyAt, hunt.gmcpReadyAt) + settings.lootReplyTimeout
+        end
+        return
+    end
 
     -- Without a new room view, neither an old floor match nor a second
     -- matching drop can safely be assigned an ordinal.
@@ -7019,10 +7068,27 @@ local function attackNext(readied, fatigue, now)
     -- cached offset after moving, a monster advance, or an explicit rank reply.
     local melee = style == "claws" or style == "bite" or style == "brawl" or style == "ma"
         or (style == "weapon" and not (hunt.wsetWeaponType or ""):match("^pole"))
+    local openingGolem = false
     if melee and not hunt.grindTurning and not hunt.hasPet and not hunt.unparsedMobList
         and not hunt.rankRecovery and not hunt.rangeCommand
         and (hunt.engagedRoom ~= hunt.room or hunt.engagedIdentity ~= hunt.targetIdentity) then
         local direction = hunt.cachedTacticalDirection()
+        if not direction and hunt.livingMobCount == 1 and hunt.inSpiralingTunnel() then
+            local arrival = hunt.wanderRank
+            if arrival and now < arrival.expires and arrival.name == hunt.targetDescription then
+                direction = arrival.direction
+            elseif hunt.targetDescription == "silver golem" then
+                -- Only probe a new encounter after repeated opening range failures.
+                if hunt.tunnelMisses >= 2 then
+                    hunt.engagedRoom, hunt.engagedIdentity = hunt.room, hunt.targetIdentity
+                    hunt.rankRecovery = { identity = hunt.targetIdentity, tried = "tac", probe = true,
+                        tacDeadline = now + settings.tacticalReplyTimeout }
+                    issue("tac", settings.rankReplyDelay, "tactical", hunt.targetIdentity)
+                    return
+                end
+                openingGolem = true
+            end
+        end
         if direction == "advance" or direction == "retreat" then
             if ensureRighteousGlobe() then return end
             hunt.rankRecovery = { identity = hunt.targetIdentity, tried = direction, tacticalFirst = direction }
@@ -7037,6 +7103,7 @@ local function attackNext(readied, fatigue, now)
         return
     end
     issue(verb .. " " .. hunt.target, 4.5, "attack", hunt.targetIdentity)
+    if openingGolem then hunt.combatRequest.openingGolem = true end
 end
 
 -- Retry by returning to the normal decision tree, never by resending the
@@ -7199,7 +7266,7 @@ local function tick()
     if fatigue and fatigue >= settings.combatFatigue then
         hunt.strengthenSucceeded = false
     end
-    if hunt.stripWindow and now >= hunt.readyAt then hunt.queueCavernPickup(now, data) end
+    if hunt.stripWindow and now >= hunt.readyAt then hunt.queueStripPickup(now, data) end
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
     if hunt.postureReply then
         if now >= hunt.postureReply.deadline then hunt.resync("posture", hunt.postureReply.kind, now) end
@@ -7280,7 +7347,12 @@ local function tick()
     end
     if hunt.lastAction == "escape" and hunt.pendingDirection then rejectCrowdExit() end
     if hunt.pendingDirection and hunt.lastAction == "walk" then
-        if not hunt.rejectOakWalk(now) and hunt.inMercenaryYard() then hunt.rejectYardWalk(now) end
+        if hunt.inSpiralingTunnel() and movement.checkRoom and movement.room == hunt.room
+            and not hunt.readingRoom and not hunt.lookDeadline then
+            -- Walk timed out without a new room or even a fall message.
+            hunt.pendingDirection = nil
+            hunt.needsLook, hunt.lookAfter = true, now
+        elseif not hunt.rejectOakWalk(now) and hunt.inMercenaryYard() then hunt.rejectYardWalk(now) end
     end
     if hunt.defendReply then
         if not hunt.lowHealthRetreat and now < hunt.defendReply.deadline then return end
@@ -7626,6 +7698,12 @@ local function tick()
         issue(direction .. " " .. hunt.target, settings.rangeReplyTimeout, "range", hunt.targetIdentity)
     elseif recovery and recovery.identity == hunt.targetIdentity and recovery.tried == "tac" then
         if now >= recovery.tacDeadline then
+            if recovery.probe then
+                -- No rank response. Let an ordinary attack establish range.
+                hunt.rankRecovery, hunt.tunnelMisses = nil, 0
+                attackNext(data.weapon_readied, fatigue, now)
+                return
+            end
             if ensureRighteousGlobe() then return end
             recovery.tried = "retreat"
             issue("retreat " .. hunt.target, settings.rangeReplyTimeout, "range", hunt.targetIdentity)
@@ -7707,6 +7785,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
     hunt.lastCommand, hunt.lastRecovery, hunt.exhaustedAt, hunt.lastAttackStyle = nil, nil, nil, nil
     hunt.exhaustedRetry = nil
     hunt.engagedRoom, hunt.engagedIdentity, hunt.styleFallback = nil, nil, nil
+    hunt.tunnelMisses, hunt.wanderRank = 0, nil
     hunt.sharedRoom, hunt.shareAll = nil, false
     hunt.rosterChecked, hunt.rosterDeadline = nil, nil
     hunt.allMobs = anyArea

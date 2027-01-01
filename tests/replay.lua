@@ -204,6 +204,121 @@ elseif arg[3]=="crowd" then
  crowded(4,"Drake")
  engine.scoutDirection(now)
  assert(engine.scoutScan.limit==4 and engine.monLimit==7)
+elseif arg[3]=="tunnelwalk" then
+ snapshot.stale=true
+ start("claws");entry.run("walk on");entry.run("scout on")
+ local function fork()
+  line("[Spiraling Tunnel]");line("Obvious exits: east* southwest*.");line(">")
+ end
+ local function southwest()
+  local n=#sent;step(0.5)
+  assert(#sent==n+2 and engine.scoutScan,table.concat(sent,", "))
+  for _,exit in ipairs(engine.scoutScan.exits) do
+   view(exit.direction=="southwest" and mob or nil)
+  end
+  nextCommand("southwest")
+ end
+ fork();southwest()
+ line("As you attempt to move, you slip and lose your balance!")
+ line("    You stumble and fall down!")
+ nextCommand("stand");noSend(0.25)
+ line("You stand up.");nextCommand("look");fork()
+ assert(engine.walk and not engine.pendingDirection and not engine.loopExits[5849])
+ southwest()
+ noSend(1);nextCommand("look");fork()
+ southwest()
+ gmcp.Room.Info.num=5850;view(mob)
+ assert(engine.lastDirection=="southwest" and not engine.pendingDirection)
+ nextCommand("claw golem")
+ line("You claw at the silver golem!")
+ line("    You stumble and fall down!")
+ line("[3 sec. delay]");noSend(3);nextCommand("stand")
+ line("You stand up.");nextCommand("claw golem")
+ -- A slip during a chase needs another preview before retrying the exit.
+ reset();start("claws",mob);entry.run("walk on")
+ nextCommand("claw golem");line("You claw at the silver golem!")
+ line("The silver golem turns and runs south!")
+ nextCommand("look");view();nextCommand("look south");view(mob);nextCommand("south")
+ line("As you attempt to move, you slip and lose your balance!")
+ line("    You stumble and fall down!")
+ nextCommand("stand");line("You stand up.");nextCommand("look");view()
+ nextCommand("look south");view(mob);nextCommand("south")
+elseif arg[3]=="tunnelrank" then
+ snapshot.stale=true
+ local function setup()
+  reset();gmcp.Room.Info.num=5849;start("claws",mob)
+ end
+ local miss="You must move closer to your opponent's rank to engage in combat."
+ local function behind()
+  line("Standing in this rank is:");line("Tester")
+  line("Standing behind you at 3 UDs, is:");line("silver golem");line(">")
+  nextCommand("retreat golem")
+  line("You retreat 3 UDs to the rear!");line("[3 sec. delay]");noSend(3)
+  nextCommand("claw golem");line("You claw at the silver golem!")
+ end
+ setup()
+ for i=1,2 do
+  nextCommand("claw golem");line(miss);nextCommand("tac");behind()
+  gmcp.Room.Info.num=5849+i;view(mob)
+ end
+ nextCommand("tac");behind()
+ line("[4 sec. delay]");noSend(4);nextCommand("claw golem")
+ gmcp.Room.Info.num=5852;view(mob)
+ nextCommand("tac");line("Standing in this rank are:");line("Tester, silver golem");line(">")
+ nextCommand("claw golem")
+ gmcp.Room.Info.num=5853;view(mob);nextCommand("claw golem")
+ line(miss);nextCommand("tac");behind()
+ gmcp.Room.Info.num=5854;view(mob);nextCommand("tac");noSend(1);nextCommand("claw golem")
+ setup();engine.tunnelMisses=2
+ line("The silver golem advances towards Tester.");nextCommand("claw golem")
+ setup();engine.tunnelMisses=2;snapshot.stale=false;nextCommand("advance golem")
+ setup();engine.tunnelMisses=2;snapshot.stale=true
+ view("You see the 1st silver golem and the 2nd silver golem.");nextCommand("claw golem")
+ setup();engine.tunnelMisses=2;gmcp.Room.Info.name="A Different Place";view(mob);nextCommand("claw golem")
+elseif arg[3]=="tunnelarrival" then
+ snapshot.stale=true
+ local function enter(side,list,advanced)
+  reset();start("claws")
+  line("A silver golem just wandered in "..side.." you at 4 UDs!")
+  nextCommand("look")
+  if advanced then line("The silver golem advances towards Tester.") end
+  view(list or mob)
+ end
+ enter("behind");nextCommand("retreat golem")
+ enter("in front of");nextCommand("advance golem")
+ enter("in front of",nil,true);nextCommand("claw golem")
+ enter("behind","You see the 1st silver golem and the 2nd silver golem.");nextCommand("claw golem")
+ enter("behind");expected("claw golem",6)
+ enter("behind");snapshot.stale=false;nextCommand("advance golem")
+elseif arg[3]=="tunnelcoins" then
+ snapshot.stale=true
+ local function setup(name,coin,extra)
+  reset();start("claws");entry.run("loot on")
+  view("You see the 1st "..name.." corpse"..(extra or "")..".")
+  nextCommand("strip "..name:match("%a+$"))
+  line("You strip the "..name.."'s body.")
+  if name=="gnomish tinkerer" then line("You find its steelwood handled iron flanged mace.") end
+  if coin then line("You find its "..coin..".") end
+  line("The "..name.." turns to dust.")
+  line("[4 sec. delay]");line(">")
+ end
+ setup("silver golem","silver coins")
+ noSend(0.03);expected("get coin",0.125);noSend(4);noSend(4)
+ line("You pick up 80 silver coins.");nextCommand("look");view(mob);nextCommand("claw golem")
+ setup("silver golem","gold coin"," and the 2nd silver golem")
+ nextCommand("get coin");line("You pick up 1 gold coin.");noSend(3)
+ nextCommand("look");view(mob);nextCommand("claw golem")
+ setup("gnomish tinkerer","silver coins");nextCommand("get coin");noSend(2)
+ line("You pick up 19 silver coins.");noSend(1);nextCommand("look")
+ setup("silver golem","silver coins");line("The silver golem just picked up some silver coins.");noSend(3)
+ setup("silver golem","silver coins");entry.run("coins off");noSend(3)
+ setup("silver golem","silver coins");send("stat");noSend(3)
+ setup("gnomish tinkerer");noSend(3)
+ setup("silver golem","silver coins");nextCommand("get coin")
+ -- A queued pickup has a full reply window after the game delay.
+ noSend(13);nextCommand("look")
+ setup("silver golem","silver coins");line("** Command Queue Cleared.");noSend(3)
+ setup("silver golem","silver coins");line("Ally strips the silver golem's body.");noSend(3)
 elseif arg[3]=="rank" then
  start("claws",mob)
  nextCommand("advance golem")
