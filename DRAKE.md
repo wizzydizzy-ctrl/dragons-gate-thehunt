@@ -10,7 +10,7 @@ In Mudlet 5 or newer, enable GMCP in your Dragon's Gate profile. Paste this sing
 lua installPackage("https://github.com/wizzydizzy-ctrl/dragons-gate-thehunt/releases/latest/download/TheHuntInstaller.mpackage")
 ```
 
-Wait for the install message. Already installed? Use `thehunt update`. TheHunt includes its own `wset` alias and manages the attack flags. You can use a fresh profile without adding variables, aliases, triggers, or a HUD. If you already use a custom `wset` alias, use `thehunt wset claws` to address this package directly. Check for login triggers that change your style.
+Wait for the install message. Already have the suite? Run `dgcore update` to get the shared monster names, item keywords and prices. The standalone package uses a starter list and updates with `thehunt update`. TheHunt includes its own `wset` alias and manages the attack flags. You can use a fresh profile without adding variables, aliases, triggers, or a HUD. If you already use a custom `wset` alias, use `thehunt wset claws` to address this package directly. Check for login triggers that change your style.
 
 ## 2. Check your Drake and your spell
 
@@ -67,8 +67,8 @@ TheHunt looks around, chooses a supported target and closes the distance if need
 
 ## 4. How recovery works
 
-- **During combat** a Drake tries Dragon Vigor at **10 fatigue or less**. With slot 2 selected, a character named Arin would send `invoke 2 at Arin`. TheHunt fills in your name. It needs enough fatigue for the cast, normally 3 points. It waits for the current Vigor pulses before recasting. It can resume attacking after the cast delay with at least 5 fatigue.
-- **Below 5 fatigue** claws wait for recovery. Double claw can cost 4 points. If Vigor is unavailable, watch your fatigue and use `thehunt stop` if you need to intervene.
+- **During combat** a Drake tries Dragon Vigor at **10 fatigue or less**. With slot 2 selected, a character named Arin would send `invoke 2 at Arin`. TheHunt fills in your name. It needs enough fatigue for the cast plus one spare, normally 4 points. It waits for Vigor pulses before recasting.
+- **Below 8 fatigue** claws normally wait for recovery. This leaves 4 for double claw, 3 for the next weave and 1 spare. Use `thehunt debug` to check the slot, fatigue and runes. If the stage is missing, type `info` and recheck `thehunt status`. If Vigor is unavailable, watch your fatigue and use `thehunt stop` if you need to intervene.
 - **After the fight** TheHunt finishes enabled looting. In a clear room it recovers below 20 fatigue and waits for 20 or your lower maximum before walking. It can rest if it cannot cast. With `healup` on, it sits and treats to above 85% HP, then stands.
 - **At 50 HP or less** the Drake tries to finish enabled looting, find a clear room and recover. This is 50 hit points. If a monster interrupts recovery, it can fight again above 50% health and finish treating afterward. Disabling routine healing leaves emergency recovery active.
 

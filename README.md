@@ -112,7 +112,7 @@ Estimated profit per hour uses the change in your coin balance plus the estimate
 - Heart Clerics start fatigue recovery below 20 in combat too. They use Vigor Touch when prepared, even with only one weave left, provided they can pay its fatigue cost. Urgent Lay Hands recovery takes priority.
 - Claw attacks require at least 5 fatigue, leaving a point in reserve after a four-point double claw. Below 5, TheHunt uses the character's fatigue recovery method before clawing.
 - In clear rooms, TheHunt waits until fatigue reaches 20 before automatic movement. Characters with a lower maximum recover to that maximum.
-- Dragons cast Vigor at 10 fatigue or less in combat. They resume attacking after the cast delay if they have at least 5 fatigue and let the current spell finish pulsing before recasting. Clear rooms still use the 20-fatigue recovery threshold.
+- Dragons try Vigor at 10 fatigue or less in combat and wait for its pulses before recasting. A double claw needs enough for the attack, a new weave and one extra point, normally 8 fatigue. If casting is blocked, check `thehunt debug` for fatigue, slot and rune information. Colored and winged Dragons can refresh their stage with `info`. Clear rooms still use the 20-fatigue recovery threshold.
 - Dragon Dart waits for the previous projectile to finish before casting again. A missing reply times out so the hunt can recover.
 - In the Beast's Nest, TheHunt recognizes snarling beast deaths and skips corpses another player already stripped, even when they stay in the room.
 - In Oak Woods, Woodland Clearing, and Large Grassland Clearing, item looting keeps containers stripped from corpses. With coin pickup enabled, it opens each container and takes its coins, with a second coin pickup only when the first one was gold. It fills containers before nesting them unless inventory space is low. After a confirmed pickup, it updates its list of containers still on the ground and uses that list for the next pickup. It remembers items the game says are fixed in place if you revisit that room during the hunt. These steps leave the carried backpack alone.
@@ -135,7 +135,7 @@ Set your hunting stance with `thehunt stance frenzied`, `thehunt stance aggressi
 
 ## What it does not do
 
-- It does not target collared pets or deliberately select a target whose keyword could also select a pet. The bundled catalog covers supported targets and spells only. Mercenary instructors are ignored in the Practice Yard.
+- It does not target collared pets or deliberately select a target whose keyword could also select a pet. With DGCore installed, it uses the full shared monster name list. Area rules, your target filter and room safety checks still apply. Standalone installs use a smaller starter list. Mercenary instructors are ignored in the Practice Yard.
 - It does not open doors or use special passages for random walking.
 - It does not cast with a readied weapon. Turn Undead is available to Clerics.
 
@@ -147,7 +147,13 @@ Known failed words are skipped in later sessions. Capacity, weight, and merchant
 
 `check` reports the installed and available versions. Run `update` while the script is running or stopped. The script continues while Mudlet verifies the download, pauses while Mudlet installs it, and resumes if it was still running when the swap began. If installation fails, Mudlet attempts to restore the previous verified release and resume it. Stop the script before running `rollback` to switch to the previous saved release. Updates are manual.
 
-When Item Tools is installed in the same Mudlet profile, TheHunt reads its loot keywords and values. Run `getall update` to refresh the shared catalog. TheHunt also includes a fallback catalog for profiles without Item Tools.
+Use `dgcore update` to refresh all installed packages and the shared monster and item lists. `thehunt status` shows the monster catalog source. `thehunt debug` can show a missing name. TheHunt reads shared loot keywords and base costs in silver from DGCore. Without Core it falls back to Item Tools or its own bundled data.
+
+If you installed only TheHunt and want the full lists, add Core once, then run `dgcore update`.
+
+```lua
+lua installPackage("https://github.com/wizzydizzy-ctrl/dragons-gate-core/releases/latest/download/DragonGateCoreInstaller.mpackage")
+```
 
 ## Mercenary Yard weapon practice
 

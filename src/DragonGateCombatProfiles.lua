@@ -52,7 +52,10 @@ function profiles.dragonPath(value)
     if stages[value] then return stages[value] end
     for _, ordinal in ipairs({ "1st", "2nd", "3rd", "4th" }) do
         local path = "dragon/" .. ordinal
-        if value == path or value:find(ordinal .. " stage dragon", 1, true) then return path end
+        -- Later stages include wing and color descriptors before the race.
+        if value == path or value:match("%f[%d]" .. ordinal .. "%s+stage,?%s+[%a ',-]-dragon%f[%A]") then
+            return path
+        end
     end
 end
 

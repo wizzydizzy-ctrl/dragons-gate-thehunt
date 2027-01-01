@@ -664,7 +664,10 @@ end
 local function observeCharacter(line)
     local level = line:match("^%*?Spellcasting%s+%d+%s+(%d+)$")
     local trained = line == "There you are given advanced instruction in the Spellcasting skill until your return."
-    local lookingAtSelf = line:match("^You are %S+ .-stage Dragon%.")
+    if line:find("You are ", 1, true) then
+        line = line:gsub("^%[%d+%] %d+/%d+ hp, %d+/%d+ ftg%s*>%s*", ""):gsub("^>%s*", "")
+    end
+    local lookingAtSelf = line:match("^You are %S+ .-stage,?%s+[%a ',-]-Dragon%.")
     local deity = line:match("^You are an? .- follower of (.-)%.$")
         or (line == "You have not yet dedicated to a deity." and "none")
     local favors = tonumber(line:match("^You have earned (%d+) favors?%.$"))
@@ -1622,6 +1625,7 @@ local function onRoomTitle(title)
     hunt.readingRoom, hunt.sawOtherPlayer = true, false
     hunt.playerList = nil
     hunt.roomClear, hunt.roomObscured, hunt.unparsedMobList, hunt.walkPastBlocked = false, false, false, false
+    hunt.unknownMonster = nil
     -- An already outstanding look can finish after a peer strip. Drain it,
     -- then accept only a view requested after that notification.
     hunt.needsLook = hunt.peerRefresh == true
@@ -1784,7 +1788,11 @@ local function parseMobList(list)
                 living[name] = (living[name] or 0) + 1
                 entry.livingPosition = living[name]
             end
-            if keyword then entries[#entries + 1] = entry end
+            if keyword then
+                entries[#entries + 1] = entry
+            elseif hunt.allMobs and not entry.corpse then
+                hunt.unknownMonster = hunt.unknownMonster or name
+            end
         end
     end
 
@@ -2350,6 +2358,8 @@ end
 local function isFoodOrDrink(name)
     name = name:gsub("^half%-eaten%s+", ""):gsub("^partially eaten%s+", "")
         :gsub("^half%-full%s+", "")
+    local row = itemSelectors[name]
+    if row and (row.food or row.drink) then return true end
     if name:match("%f[%a]barrels?%s+of%s+water$") then return true end
     if consumableLoot[name] then return true end
     local noun = name:match("([%a'-]+)$")
@@ -2366,7 +2376,7 @@ end
 local function groundLootKeyword(name)
     if name:match("%f[%a]coins?$") then return "coin" end
     local row = itemSelectors[name]
-    local observed = row and row.ground and row.ground[1]
+    local observed = row and ((row.groundExact and row.groundExact[1]) or (row.ground and row.ground[1]))
     if not observed and name:match("^quiver of ") then return "quiver" end
     local lastWord = name:match("%f[%a]([a-z][a-z0-9'-]*)$")
     return observed or groundLootKeywords[name] or objectKeywords[name] or lastWord
@@ -2960,6 +2970,7 @@ function hunt.lairPackSelector(inventory, item)
     for _, word in ipairs(catalog.containerExact or {}) do add(word) end
     for _, word in ipairs(catalog.container or {}) do add(word) end
     for _, word in ipairs(catalog.ground or {}) do add(word) end
+    add(catalog.word)
     add(item.word)
     for word in name:gmatch("[a-z][a-z0-9'-]*") do add(word) end
     for _, word in ipairs(words) do
@@ -5167,6 +5178,7 @@ do
         if roomOccupied() then return "Another player in room" end
         if seatedGroupmate() then return "Seated group member" end
         if hunt.target then return "Next combat action" end
+        if hunt.unknownMonster and not hunt.walk then return "No matching target keyword" end
         return hunt.walk and "Choosing next room" or "Waiting for a target"
     end
 
@@ -5183,6 +5195,13 @@ do
             { "Secured containers", hunt.savedBags and #hunt.savedBags or 0 },
             { "Last recovery", hunt.lastRecovery or "None" },
         }
+        if packaged and packaged.monsterSource then rows[#rows + 1] = { "Monster catalog", packaged.monsterSource() } end
+        if hunt.running and hunt.unknownMonster then rows[#rows + 1] = { "Unrecognized mob", hunt.unknownMonster } end
+        local data, name = vitals()
+        if name and characterProfile(normalized(name)).dragonRecovery then
+            rows[#rows + 1] = { "Fatigue", tostring(data.fatigue or "?") .. "/" .. tostring(data.fatigue_max or "?") }
+            rows[#rows + 1] = { "Dragon Vigor", hunt.dragonVigorStatus(normalized(name), data, now) }
+        end
         box("TheHunt Debug", rows)
     end
 end
@@ -6592,6 +6611,38 @@ ensureRighteousGlobe = function()
     return false
 end
 
+-- Inspect existing reports only. Debug must never send a command or spend a weave.
+function hunt.dragonVigorStatus(name, data, now)
+    local enabled, selected = hunt.vigorPreference(name)
+    if not enabled then return "Off" end
+    if now < (hunt.dragonVigorUntil or 0) then return "Waiting for pulses" end
+    if data.weapon_readied ~= false then return data.weapon_readied and "Weapon readied" or "Weapon state unknown" end
+    local state = characterHud(name)
+    local level = spellcastingLevel(name, state)
+    if not level then return "Check skill" end
+    if level < 2 then return "Needs Spellcasting 2" end
+    local slot
+    for _, item in ipairs(preparedCorridors(name, state) or {}) do
+        local n = validSlot(item.number)
+        if n and (not selected or n == selected) and normalized(item.name) == "dragon vigor" then slot = n; break end
+    end
+    if not slot or hunt.vigorNeedsReport then return hunt.vigorLabel(name, selected) .. " - check info runespells" end
+    local label = "Slot " .. slot .. " - "
+    local counts = hunt.runeCharacter == name and hunt.runeCounts
+    if not counts or now - (hunt.runeReadAt or 0) >= settings.runeRefreshInterval then return label .. "check info magick" end
+    local supply = ("Dragon %d, Vigor %d"):format(counts.dragon or 0, counts.vigor or 0)
+    if math.min(counts.dragon or 0, counts.vigor or 0) < settings.reserveWeaves then
+        return label .. supply .. " (need " .. settings.reserveWeaves .. " each)"
+    end
+    if (tonumber(data.fatigue) or 0) <= hunt.dragonVigorCost() then return label .. "waiting for fatigue" end
+    if now < (hunt.nextVigor or 0) then return label .. "cooldown" end
+    return label .. supply
+end
+
+function hunt.dragonVigorCost()
+    return (hunt.spellCosts or {})["dragon vigor"] or 3
+end
+
 local function recoverySpell(name, preferred, kind, now, fatigue, minimumWeaves, forAlly)
     local selected
     if kind == "vigor" and not forAlly and not hunt.grindTurning then
@@ -6624,7 +6675,10 @@ local function recoverySpell(name, preferred, kind, now, fatigue, minimumWeaves,
                             if (counts[rune] or 0) <= minimumWeaves + 1 then nearMinimum = true; break end
                         end
                     end
-                    if (not fatigue or (hunt.spellCosts[record.name] or tonumber(record.cost) or 0) <= fatigue)
+                    local cost = hunt.spellCosts[record.name] or tonumber(record.cost) or 0
+                    -- A failed weave still spends fatigue. Never cast away the last point.
+                    if record.name == "dragon vigor" then cost = hunt.dragonVigorCost() + 1 end
+                    if (not fatigue or cost <= fatigue)
                         and runesAvailable(record, counts, minimumWeaves) then
                         local delay = math.max(record.delay or 0, 3) + 0.25
                         if record.name == preferred then
@@ -7137,7 +7191,9 @@ local function chooseAttackSpell(name, fatigue)
     if waiting then return nil, true end
     if not counts then return end
     local budget = fatigue
-    if fatigue and not hunt.grindTurning and now >= (hunt.dragonVigorUntil or 0) then
+    if fatigue and not hunt.grindTurning and characterProfile(name).dragonRecovery then
+        budget = fatigue - hunt.dragonVigorCost() - 1
+    elseif fatigue and not hunt.grindTurning and now >= (hunt.dragonVigorUntil or 0) then
         -- Use the same eligible and prepared recovery spell the next action would use.
         local profile = characterProfile(name)
         local vigor = recoverySpell(name, profile.vigor, "vigor", now, nil, profile.groupHealer and 1 or nil)
@@ -7227,6 +7283,13 @@ local function attackNext(readied, fatigue, now)
     end
     if fallback and fallback.from == style then style = fallback.to end
     if style == "claws" and readied and vitals().shield_readied then style = "weapon" end
+    -- The early combat check already tried Vigor. Keep enough for a new weave
+    -- plus one spare even during a pulse, after a fizzle, or with no usable slot.
+    if not hunt.grindTurning and (style == "claws" or style == "bite" or naturalAttackVerbs[style] or style == "spells")
+        and characterProfile(name).dragonRecovery and (not fatigue or fatigue <= 4 + hunt.dragonVigorCost()) then
+        hunt.waitReason = "Saving fatigue - " .. hunt.dragonVigorStatus(name, vitals(), now)
+        return
+    end
     if style == "spells" then
         if now < (hunt.dragonDartUntil or 0) then return end
         local profile = characterProfile(name)
@@ -8452,6 +8515,7 @@ local function showStatusBox(grindCommand)
     else
         local patrol = hunt.oakPatrol
         rows[#rows + 1] = { "Area", patrol and (patrol.kind == "lair" and "Ork Lair (7953–7963)" or "Oak Woods and clearings") or "Any area" }
+        if packaged and packaged.monsterSource then rows[#rows + 1] = { "Monster catalog", packaged.monsterSource() } end
         if active and hunt.crystalCavern(hunt.roomTitle, hunt.room) then
             rows[#rows + 1] = { "Local targets", "Spiders + crazed miner" }
         end

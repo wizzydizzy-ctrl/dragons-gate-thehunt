@@ -9,20 +9,37 @@ local package = {
 }
 
 -- A player can retain private catalogs across updates by placing them in the profile.
-local privateSpells
+local privateSpells, privateMonsters
 if not config.localData then
     for _, catalog in ipairs({"DragonGateSpellCatalog", "DragonGateMonsterCatalog", "DragonGateObjectCatalog"}) do
         local path = root .. "/LocalCatalogs/" .. catalog .. ".lua"
         if lfs.attributes(path, "mode") == "file" then
             local ok, rows = pcall(dofile, path)
             if ok and type(rows) == "table" then
-                data[catalog] = rows
+                if catalog == "DragonGateMonsterCatalog" then privateMonsters = rows
+                else data[catalog] = rows end
                 if catalog == "DragonGateSpellCatalog" then privateSpells = true end
             else
                 echo("\n[" .. name .. "] Could not read " .. catalog .. ". Using the bundled catalog.\n")
             end
         end
     end
+end
+
+-- Resolve on every lookup so an install, update or rollback of Core takes
+-- effect without rebuilding the hunt or losing the profile's extra names.
+local starterMonsters = data.DragonGateMonsterCatalog
+local function sharedMonsters()
+    if not config.localData then return coreClient.module("monsterCatalog") end
+end
+data.DragonGateMonsterCatalog = setmetatable({}, { __index = function(_, key)
+    local shared = sharedMonsters()
+    return (shared and shared[key]) or (privateMonsters and privateMonsters[key]) or starterMonsters[key]
+end })
+local function monsterSource()
+    if sharedMonsters() then return "DGCore v" .. DGCore.version end
+    if privateMonsters or config.localData then return "Local" end
+    return "Starter (install or update DGCore)"
 end
 
 DGCombatPackages = DGCombatPackages or { entries = {} }
@@ -74,11 +91,13 @@ end
 
 if data.DragonGateLootValues and not config.localData then
     local function sharedLootTable(field, fallback)
-        return setmetatable({}, { __index = function(_, item)
+        local legacy = setmetatable({}, { __index = function(_, item)
             local catalog = DGItemTools and DGItemTools.lootCatalog
             return catalog and catalog[field][item] or fallback[item]
         end })
+        return coreClient.loot(field, legacy)
     end
+    data.DragonGateObjectCatalog = coreClient.loot("keywords", data.DragonGateObjectCatalog)
     data.DragonGateItemSelectors = sharedLootTable("selectors", data.DragonGateItemSelectors)
     data.DragonGateLootValues = sharedLootTable("values", data.DragonGateLootValues)
 end
@@ -189,7 +208,7 @@ if data.DragonGateLootWords and not (DGSharedLootWords and DGSharedLootWords.rej
 end
 engine = makeEngine({ name = name, data = data, game = game, claim = claim, loadSettings = loadSettings, statusBox = coreClient.call("statusBox", makeStatusBox()), version = package.version, stance = (coreClient.module("makeStance", makeStance))(),
     vigorPreferences = vigorPreferences, saveVigor = saveVigor,
-    sharedLootWords = DGSharedLootWords })
+    sharedLootWords = DGSharedLootWords, monsterSource = monsterSource })
 for field in pairs(savedFields) do defaults[field] = engine[field] end
 if name == "TheHunt" then
     -- Apply only to missing values. Explicit profile choices always win.

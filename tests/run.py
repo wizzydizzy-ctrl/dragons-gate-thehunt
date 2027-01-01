@@ -7,15 +7,19 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-CASES = "carriedonly inventoryretry inventorypause inventorytimeout inventorycapacity inventoryunsafe tunnelmusic tunnelwalk tunnelrank tunnelarrival tunnelcoins rank cavern groupstrip peerscout stripqueue stripguards loosefirst spiderbags spiderloot floorloot south defaults crowd recoveryroom posture dragon vigor heart stats packing retry bags reserve limits nest biggerbag softfirst oversized squeeze nesttimeout trychest longspear chestcoins lockedchest bulky waitfordrop largechest sackfull checkweight checknest loadchoice carryall inspectfail barrel usecalfhide nofit".split()
+CASES = "carriedonly inventoryretry inventorypause inventorytimeout inventorycapacity inventoryunsafe tunnelmusic tunnelwalk tunnelrank tunnelarrival tunnelcoins rank cavern groupstrip peerscout stripqueue stripguards loosefirst spiderbags spiderloot floorloot south defaults crowd recoveryroom posture dragon vigor drakeguard winged publictargets heart stats packing retry bags reserve limits nest biggerbag softfirst oversized squeeze nesttimeout trychest longspear chestcoins lockedchest bulky waitfordrop largechest sackfull checkweight checknest loadchoice carryall inspectfail barrel usecalfhide nofit".split()
 
 
-def main(archive):
+def main(archive, core=None):
     with ZipFile(archive) as package:
         root = ElementTree.fromstring(package.read("TheHunt.xml"))
         script = root.findtext(".//Script/script")
         if not script:
             raise ValueError("Missing TheHunt script")
+    if core:
+        with ZipFile(core) as package:
+            shared = ElementTree.fromstring(package.read("DragonGateCore.xml")).findtext(".//Script/script")
+            script = "(function()\n" + shared + "\nend)()\n" + script
     with TemporaryDirectory() as work:
         runtime = Path(work) / "TheHunt.lua"
         runtime.write_text(script, encoding="utf-8")
@@ -29,4 +33,4 @@ def main(archive):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

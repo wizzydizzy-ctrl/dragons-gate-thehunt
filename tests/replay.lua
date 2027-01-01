@@ -56,6 +56,7 @@ gmcp.Char.Status = {name="Tester",class="Fighter",race="Monitanian"}
 vitals.weapon_readied = true
 standing, sitting = true, false
 assert(loadfile(arg[1]))()
+local fullCatalog = DGCore and DGCore.modules.lootCatalog
 local entry = DGCombatPackages.entries.TheHunt
 local engine
 for index = 1, 25 do
@@ -288,8 +289,13 @@ elseif arg[3]=="tunnelmusic" then
   nextCommand("put "..word.." in bag")
   line("You place the "..item.." within your open large cloth bag.")
  end
- collect("music","closed "..name,"A "..mace.." is here.")
- collect("flanged",mace)
+ if fullCatalog then
+  collect("flanged",mace,"A closed "..name.." is here.")
+  collect("music","closed "..name)
+ else
+  collect("music","closed "..name,"A "..mace.." is here.")
+  collect("flanged",mace)
+ end
  assert(#p.pending==0 and p.itemCount==2)
  assert(not engine.nestAllowed("tiny wooden chest","large cloth bag"))
  assert(not engine.nestAllowed(name,"large cloth bag"))
@@ -776,7 +782,7 @@ elseif arg[3]=="stripqueue" or arg[3]=="stripguards" then
   line("Vortex just picked up some silver coins.")
   line("You pick up a "..coffer..".");line(">")
   noSend(2);nextCommand("look");view(mixed);nextCommand("punch 2nd spider")
-  setup("bronze battle-axe",10);delay();expected("get batt",0.25)
+  setup("bronze battle-axe",10);delay();expected(fullCatalog and "get battle-axe" or "get batt",0.25)
   line("You pick up a bronze battle-axe.");line(">");noSend(2);nextCommand("look")
   setup("mining pick",10);delay();expected("get mining",0.25)
   line("The 2nd turquoise crystalline spider just picked up a mining pick.")
@@ -811,7 +817,7 @@ elseif arg[3]=="loosefirst" then
  gmcp.Room.Info={name="Crystal Cavern",num=10657}
  start("brawl");entry.run("loot on");engine.lootInventoryCount=12
  view("A mining pick and a bronze battle-axe are here.")
- nextCommand("get batt")
+ nextCommand(fullCatalog and "get battle-axe" or "get batt")
  line("You pick up a bronze battle-axe.");line(">")
  nextCommand("get mining")
  line("You pick up a mining pick.");line(">")
@@ -869,18 +875,23 @@ elseif arg[3]=="floorloot" then
  start("brawl")
  entry.run("loot on")
  engine.lootInventoryCount=7
- local function room(bead)
+ local function room(bead,quiver)
   line("[Crystal Cavern]")
   if bead then line("A luminous red obsidian bead is here.") end
-  line("A quiver of sleek birch arrows, a barrel of water, and a backpack are here.")
+  line(quiver and "A quiver of sleek birch arrows, a barrel of water, and a backpack are here." or "A barrel of water and a backpack are here.")
   line("You see the 1st turquoise crystalline spider.")
   line("Obvious paths: east west.")
   line(">")
  end
- nextCommand("look");room(true)
+ nextCommand("look");room(true,true)
+ if fullCatalog then
+  nextCommand("get arrow")
+  line("You pick up a quiver of sleek birch arrows.");line(">")
+  if engine.needsLook then nextCommand("look");room(true,false) end
+ end
  nextCommand("get bead")
  line("You pick up a luminous red obsidian bead.");line(">")
- nextCommand("look");room(false)
+ nextCommand("look");room(false,not fullCatalog)
  nextCommand("punch spider")
 elseif arg[3]=="spiderbags" then
  snapshot.stale=true
@@ -1010,6 +1021,65 @@ elseif arg[3]=="posture" then
  noSend(13);assert(not engine.running)
  reset();entry.run("start")
  expected("look",4);noSend(4);assert(not engine.running)
+elseif arg[3]=="publictargets" then
+ DGHUD=nil
+ gmcp.Char.Status={name="Tester",class="Drake",race="Dragon"}
+ gmcp.Room.Info={name="Test Area",num=2769}
+ for _,setting in ipairs({"wset claws","group off","walk off","scout off","loot off"}) do entry.run(setting,"thehunt") end
+ local function see(name,command)
+  reset()
+  start("claws","You see the 1st "..name..".")
+  if command then nextCommand(command) else noSend(1) end
+ end
+ see("ork","claw ork")
+ if fullCatalog then
+  see("sea tark","claw tark")
+  see("tark shaman","claw shaman")
+  see("yellow-skinned ogre shaman","claw ogre")
+  see("sea tark (wearing a small gold collar)")
+ else
+  see("sea tark")
+ end
+elseif arg[3]=="winged" then
+ gmcp.Char.Status={name="Tester",class="None",race="Dragon"}
+ gmcp.Room.Info={name="Crystal Cavern",num=10657}
+ state.spells={known=true,items={{number=2,name="dragon vigor"}}}
+ state.runes={items={{name="Dragon",remaining=53},{name="Vigor",remaining=45}}}
+ entry.run("vigor auto","thehunt")
+ vitals.fatigue=10;state.runes_read_at=now
+ start("claws","You see the 1st turquoise crystalline spider.")
+ line("You are Another Dragon, a 1st stage Dragon.")
+ assert(engine.dragonHuntStage()=="")
+ nextCommand("info")
+ line("You are Tester Example, a massive boned and muscular bodied 125 year old Chaotic Male 2nd stage, winged white Dragon.  You are standing.")
+ line(">")
+ assert(engine.dragonHuntStage()=="dragon/2nd",engine.dragonHuntStage())
+ entry.run("status","thehunt")
+ assert(notices[#notices]:find("2nd stage Dragon"),notices[#notices])
+ nextCommand("invoke 2 at Tester")
+elseif arg[3]=="drakeguard" then
+ gmcp.Char.Status={name="Tester",class="Drake",race="Dragon"}
+ snapshot.age=9
+ state.spells={known=true,items={{number=2,name="dragon vigor"}}}
+ state.runes={items={{name="Dragon",remaining=53},{name="Vigor",remaining=45}}}
+ entry.run("vigor 2","thehunt")
+ vitals.fatigue=10;state.runes_read_at=now
+ start("claws",mob)
+ nextCommand("invoke 2 at Tester")
+ line("Weaving those runes cost you 3 FPs.");line("[4 sec. delay]")
+ line("Dozens of sparkling silver lights suddenly swirl around your body!")
+ vitals.fatigue=5;skills();noSend(5)
+ entry.run("debug","thehunt")
+ assert(notices[#notices]:find("Waiting for pulses"),notices[#notices])
+ vitals.fatigue=7;skills();noSend(1)
+ vitals.fatigue=8;skills();nextCommand("claw golem")
+ reset();vitals.fatigue=3;state.runes_read_at=now
+ start("claws",mob);noSend(1)
+ vitals.fatigue=4;skills();nextCommand("invoke 2 at Tester")
+ reset();vitals.fatigue=6;state.runes.items[2].remaining=9;state.runes_read_at=now
+ start("claws",mob);noSend(1)
+ entry.run("debug","thehunt")
+ assert(notices[#notices]:find("Vigor 9"),notices[#notices])
 elseif arg[3]=="dragon" then
  gmcp.Char.Status={name="Tester",class="Dragon",race="Dragon",subclass="Dragon/1st"}
  state.spells={known=true,items={{number=1,name="dragon dart"},{number=2,name="dragon vigor"}}}
