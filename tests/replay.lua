@@ -410,6 +410,25 @@ elseif arg[3]=="spiderloot" then
  line("You pick up a bronze tinkerer's hammer.");line(">")
  nextCommand("look");room(" corpse")
  nextCommand("punch 2nd spider")
+elseif arg[3]=="floorloot" then
+ snapshot.stale=true
+ gmcp.Room.Info={name="Crystal Cavern",num=10657}
+ start("brawl")
+ entry.run("loot on")
+ engine.lootInventoryCount=7
+ local function room(bead)
+  line("[Crystal Cavern]")
+  if bead then line("A luminous red obsidian bead is here.") end
+  line("A quiver of sleek birch arrows, a barrel of water, and a backpack are here.")
+  line("You see the 1st turquoise crystalline spider.")
+  line("Obvious paths: east west.")
+  line(">")
+ end
+ nextCommand("look");room(true)
+ nextCommand("get bead")
+ line("You pick up a luminous red obsidian bead.");line(">")
+ nextCommand("look");room(false)
+ nextCommand("punch spider")
 elseif arg[3]=="spiderbags" then
  snapshot.stale=true
  gmcp.Room.Info={name="Crystal Cavern",num=10657}

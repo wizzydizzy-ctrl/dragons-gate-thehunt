@@ -3762,7 +3762,9 @@ local function scanLoot(line)
             if article == "a" or article == "an" or article == "some" or (article and article:match("^%d+$")) then
                 local label = groundLootName(description)
                 local name, container, state, backpack = containerInfo(description)
-                local keyword = lootKeyword(label, hunt.collectDrops or hunt.strippedItems[label])
+                -- After a reload or another player's strip, only the room description survives.
+                local cavernFloor = hunt.readingRoom and hunt.crystalCavern(hunt.roomTitle, hunt.room)
+                local keyword = lootKeyword(label, hunt.collectDrops or hunt.strippedItems[label] or cavernFloor)
                 if hunt.readingRoom or (keyword and not numberedGroundSelector(keyword, label)) then
                     hunt.groundGear[#hunt.groundGear + 1] = label
                 end

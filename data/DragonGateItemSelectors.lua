@@ -253,6 +253,7 @@ return {
     ["purse"] = { ground = { "purse", "purs", "pur" }, container = { "purs" }, shop = { "purse", "purs" } },
     ["quiver of birch arrows"] = { groundMisses = { ["arrows"] = true, ["birch"] = true, ["quiver"] = true } },
     ["quiver of oak arrows"] = { groundMisses = { arrows = true, oak = true, quiver = true } },
+    ["quiver of sleek birch arrows"] = { groundMisses = { arrows = true, birch = true, quiver = true, sleek = true } },
     ["raccoonskin pack"] = { ground = { "pack" }, shop = { "pack" } },
     ["rat carcass"] = { food = true },
     ["raw landshark filet"] = { food = true },
