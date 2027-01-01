@@ -1037,9 +1037,46 @@ elseif arg[3]=="publictargets" then
   see("tark shaman","claw shaman")
   see("yellow-skinned ogre shaman","claw ogre")
   see("sea tark (wearing a small gold collar)")
+  -- Every catalog entry in an unrestricted area, followed by its pet variant.
+  for name,word in pairs(DGCore.modules.monsterCatalog) do
+   view("You see the 1st "..name..".")
+   if name=="mercenary instructor" then assert(not engine.target)
+   else assert(engine.target==word,name) end
+   view("You see the 1st "..name.." (wearing a small gold collar).")
+   assert(not engine.target,name)
+  end
  else
   see("sea tark")
  end
+elseif arg[3]=="bagprefix" then
+ snapshot.stale=true
+ gmcp.Room.Info={name="Crystal Cavern",num=10657}
+ start("claws")
+ entry.run("walk off","thehunt")
+ entry.run("loot on","thehunt")
+ nextCommand("look");view();nextCommand("inventory")
+ line("Items equipped:")
+ line("A copper armor [33.0 lbs] (body armor)")
+ line("Items carried:")
+ line("An open large leather backpack [12.0 lbs]")
+ line("An open large enchanting bag [4.5 lbs]")
+ line("An open small flowery leopardskin bag [1.1 lb]")
+ line("An open small baggy hemp sack [2.5 lbs]")
+ line("A shovel [2.5 lbs]")
+ line("Your inventory totals 55.6 lbs.");line(">")
+ local p=engine.lairLoot
+ local rows=p.inventory
+ assert(engine.lairBagSelector(rows,"large enchanting bag")=="bag")
+ assert(engine.lairBagSelector(rows,"small flowery leopardskin bag")=="2 bag")
+ assert(not engine.lairBagSelector(rows,"large leather backpack"))
+ assert(not engine.lairBagSelector({rows[5],rows[3]},"large enchanting bag"))
+ assert(not engine.lairBagSelector({rows[3],rows[5],rows[3]},"large enchanting bag"))
+ nextCommand("look in bag")
+ line("Inside the open large enchanting bag you see a silver dagger.")
+ nextCommand("put shovel in bag")
+ line("You place the shovel within your open large enchanting bag.")
+ view("You see the 1st turquoise crystalline spider.")
+ nextCommand("claw spider")
 elseif arg[3]=="winged" then
  gmcp.Char.Status={name="Tester",class="None",race="Dragon"}
  gmcp.Room.Info={name="Crystal Cavern",num=10657}

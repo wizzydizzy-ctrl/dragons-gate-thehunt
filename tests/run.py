@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-CASES = "carriedonly inventoryretry inventorypause inventorytimeout inventorycapacity inventoryunsafe tunnelmusic tunnelwalk tunnelrank tunnelarrival tunnelcoins rank cavern groupstrip peerscout stripqueue stripguards loosefirst spiderbags spiderloot floorloot south defaults crowd recoveryroom posture dragon vigor drakeguard winged publictargets heart stats packing retry bags reserve limits nest biggerbag softfirst oversized squeeze nesttimeout trychest longspear chestcoins lockedchest bulky waitfordrop largechest sackfull checkweight checknest loadchoice carryall inspectfail barrel usecalfhide nofit".split()
+CASES = "carriedonly inventoryretry inventorypause inventorytimeout inventorycapacity inventoryunsafe tunnelmusic tunnelwalk tunnelrank tunnelarrival tunnelcoins rank cavern groupstrip peerscout stripqueue stripguards loosefirst spiderbags spiderloot floorloot south defaults crowd recoveryroom posture dragon vigor drakeguard winged bagprefix publictargets heart stats packing retry bags reserve limits nest biggerbag softfirst oversized squeeze nesttimeout trychest longspear chestcoins lockedchest bulky waitfordrop largechest sackfull checkweight checknest loadchoice carryall inspectfail barrel usecalfhide nofit".split()
 
 
 def main(archive, core=None):

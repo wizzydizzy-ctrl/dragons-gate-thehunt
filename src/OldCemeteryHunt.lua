@@ -3007,7 +3007,10 @@ function hunt.carriedContainerSelector(inventory, name, state, firstCopy)
                 end
             end
             ordinal = ordinal + row.quantity
-        elseif maySelectLoot(row.name, keyword) then
+        elseif not selected and maySelectLoot(row.name, keyword) then
+            -- A prefix such as "baggy" may change a later bag's ordinal,
+            -- but cannot change the ordinal of a bag already counted.
+            -- Keep scanning for identical copies even after a match.
             return
         end
     end
