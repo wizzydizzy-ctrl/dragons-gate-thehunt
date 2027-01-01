@@ -1660,6 +1660,18 @@ local function oakTargetPriority(keyword)
     return keyword == "ork" and 1 or 2
 end
 
+function hunt.crystalCavern(title, id)
+    local label = normalized(title):gsub("%.$", "")
+    if label ~= "" then return label == "crystal cavern" or label == "crystal caverns" end
+    local room = tonumber(id)
+    return room and room >= 10655 and room <= 10683
+end
+
+function hunt.skipAreaMob(name, oak, cavern)
+    if cavern then return not name:match("%f[%a]spider$") end
+    return oak and hunt.skipOakMob(name)
+end
+
 function hunt.skipOakMob(name)
     local keyword = monsterKeywords[name]
     return keyword == "eagle" or keyword == "shade"
@@ -1671,6 +1683,7 @@ local function parseMobList(list)
     local found = roomMobEntries(list)
     if not found then hunt.unparsedMobList = true; return end
     local oakPriority = not hunt.grindTurning and hunt.isOakRoom(hunt.roomTitle)
+    local cavern = not hunt.grindTurning and hunt.crystalCavern(hunt.roomTitle, hunt.room)
     local entries, petKeywords, living = {}, {}, {}
     local unknownPet = false
     for _, entry in ipairs(found) do
@@ -1680,7 +1693,7 @@ local function parseMobList(list)
             local petKeyword = monsterKeywords[name] or keyword
             if petKeyword then petKeywords[petKeyword] = true else unknownPet = true end
             for word in name:gmatch("[a-z0-9'-]+") do petKeywords[word] = true end
-        elseif name ~= "mercenary instructor" and not (oakPriority and hunt.skipOakMob(name)) then
+        elseif name ~= "mercenary instructor" and not hunt.skipAreaMob(name, oakPriority, cavern) then
             if hunt.grindTurning and name:match("%f[%a]skeleton%f[%A]") then hunt.skeletonRoom = true end
             if not entry.corpse then
                 hunt.livingMobCount = hunt.livingMobCount + 1
@@ -1969,9 +1982,9 @@ local function handleFlee(line)
     local wandered, wanderDirection = text:match("^the (.+) wanders (%a+)%.$")
     if not opposites[shortDirections[wanderDirection] or wanderDirection] then wandered = nil end
     local leaving = subject or wandered or text:match("^the (.+) turns and runs out via .+!$")
-    if leaving and not hunt.grindTurning and hunt.isOakRoom(hunt.roomTitle) then
+    if leaving and not hunt.grindTurning then
         local name = leaving:gsub("^%d+%a+ ", "")
-        if hunt.skipOakMob(name) then return false end
+        if hunt.skipAreaMob(name, hunt.isOakRoom(hunt.roomTitle), hunt.crystalCavern(hunt.roomTitle, hunt.room)) then return false end
     end
     if leaving and hunt.forgetRunIn(leaving) then
         refreshTarget()
@@ -2003,7 +2016,7 @@ local function handleFlee(line)
         and keyword and targetAllowed(classifiedUndead(description, keyword))
         and not hunt.runInSlots[combatantIdentity(subject)] and not hunt.aggressionBlocked[combatantIdentity(subject)])
     if not eligible or (not hunt.target and hunt.grindTurning) then return false end
-    if not hunt.grindTurning and hunt.room and opposites[direction] then
+    if not hunt.grindTurning and hunt.room and opposites[direction] and not hunt.blockedExit(hunt.room, direction) then
         hunt.pursuit = hunt.pursuit or { description = description, direction = direction, origin = hunt.room }
     end
     hunt.rejectedTargets = {} -- A departure can change the remaining mobs' ordinals.
@@ -2447,7 +2460,7 @@ function hunt.rejectChaseExit(now, retry)
     return true
 end
 
-function hunt.scoutRoomCount(list, limit, oakRoom)
+function hunt.scoutRoomCount(list, limit, oakRoom, cavern)
     local entries = roomMobEntries(list or "")
     if not entries then return end
     local living, targets = 0, 0
@@ -2458,14 +2471,14 @@ function hunt.scoutRoomCount(list, limit, oakRoom)
             pets[entry.keyword or entry.name] = true
             for word in entry.name:gmatch("[a-z0-9'-]+") do pets[word] = true end
         elseif not entry.corpse and entry.name ~= "mercenary instructor"
-            and not (oakRoom and hunt.skipOakMob(entry.name)) then
+            and not hunt.skipAreaMob(entry.name, oakRoom, cavern) then
             living = living + 1
         end
     end
     if living > limit then return nil, nil, true end
     for _, entry in ipairs(entries) do
         if entry.keyword and not entry.pet and not entry.corpse and entry.name ~= "mercenary instructor"
-            and not (oakRoom and hunt.skipOakMob(entry.name))
+            and not hunt.skipAreaMob(entry.name, oakRoom, cavern)
             and targetAllowed(classifiedUndead(entry.name, entry.keyword)) then
             local overlapsPet = false
             for word in pairs(pets) do
@@ -2481,12 +2494,17 @@ function hunt.scoutRoomCount(list, limit, oakRoom)
     return nil, nil, true
 end
 
-function hunt.visibleDirections(text)
+-- Keep the southern passage out of the cavern patrol, even for emergency moves.
+function hunt.blockedExit(room, direction)
+    return tonumber(room) == 10656 and (shortDirections[direction] or direction) == "south"
+end
+
+function hunt.visibleDirections(text, origin)
     local exits, seen = {}, {}
     for word in text:lower():gmatch("%S+") do
         local direction = word:match("^([a-z]+)%*?[.,]?$")
         direction = shortDirections[direction] or direction
-        if opposites[direction] and not seen[direction] then
+        if opposites[direction] and not seen[direction] and not hunt.blockedExit(origin, direction) then
             exits[#exits + 1], seen[direction] = direction, true
         end
     end
@@ -2530,8 +2548,9 @@ function hunt.readScout(line)
                 entry.exitCount = #hunt.visibleDirections(exits)
                 if scan.pursuit.retried or scan.pursuit.returning then
                     local oakRoom = hunt.isOakRoom(view.title)
+                    local cavern = hunt.crystalCavern(view.title, entry.destination)
                     for _, mob in ipairs(roomMobEntries(view.mobs or "") or {}) do
-                        if not mob.pet and not mob.corpse and not (oakRoom and hunt.skipOakMob(mob.name))
+                        if not mob.pet and not mob.corpse and not hunt.skipAreaMob(mob.name, oakRoom, cavern)
                             and ((scan.pursuit.returning and mob.keyword
                             and targetAllowed(classifiedUndead(mob.name, mob.keyword))) or mob.name == scan.pursuit.description) then
                             entry.pursuedPresent = true
@@ -2540,7 +2559,8 @@ function hunt.readScout(line)
                     end
                 end
             else
-                local targets, priority, complete = hunt.scoutRoomCount(view.mobs, scan.limit, hunt.isOakRoom(view.title))
+                local targets, priority, complete = hunt.scoutRoomCount(view.mobs, scan.limit, hunt.isOakRoom(view.title),
+                    hunt.crystalCavern(view.title, entry.destination))
                 if complete then
                     entry.exitCount = #hunt.visibleDirections(exits)
                     entry.targets, entry.priority = targets, priority
@@ -3696,7 +3716,7 @@ local function handleDeath(line)
         or line:lower():match("^the (.-) scrabbles at the ground and squeals before becoming still%.$")
     local fallen = dead or line:lower():match("^the (.+) just died%.$")
     if fallen then hunt.forgetRunIn(fallen) end
-    if dead and hunt.attackReply and combatantIdentity(dead) == hunt.attackReply.identity then
+    if fallen and hunt.attackReply and combatantIdentity(fallen) == hunt.attackReply.identity then
         hunt.attackReply, hunt.attackReplyMisses = nil, 0
     end
     if not line:match("^But the .+ is dead!$") then
@@ -3768,9 +3788,9 @@ local function observeDefense(line, now)
         if verb ~= "swings" and not defendingVerbs[verb] then return end
         attacker = attack:match("^(.-) " .. verb .. "%f[%A]")
     end
-    if attacker and hunt.isOakRoom(hunt.roomTitle) then
+    if attacker then
         attacker = attacker:lower():gsub("^%d+%a+ ", "")
-        if hunt.skipOakMob(attacker) then return end
+        if hunt.skipAreaMob(attacker, hunt.isOakRoom(hunt.roomTitle), hunt.crystalCavern(hunt.roomTitle, hunt.room)) then return end
     end
     local member = normalized(name)
     if not hunt.partyMember(currentParty(), member) or currentClass(hunt.character) ~= "fighter" then return end
@@ -4927,7 +4947,8 @@ local function onOutput(line)
 
         local runner = line:lower():match("^an? (.-) runs in from the .+!$")
         local arrival = runner or line:lower():match("^an? (.-) enters, following .+%.$")
-        if arrival and hunt.isOakRoom(hunt.roomTitle) and hunt.skipOakMob(arrival) then return end
+        if arrival and hunt.skipAreaMob(arrival, hunt.isOakRoom(hunt.roomTitle),
+            hunt.crystalCavern(hunt.roomTitle, hunt.room)) then return end
         local pursuit = hunt.pursuit
         local ourTarget = pursuit and pursuit.destination == hunt.room and pursuit.description == runner
         if hunt.inScope and runner and monsterKeywords[runner] and not ourTarget then
@@ -5013,7 +5034,7 @@ local function onOutput(line)
                 end
             end
         end
-        if exits and (hunt.inScope or hunt.oakPatrol) then hunt.exits = hunt.visibleDirections(exits) end
+        if exits and (hunt.inScope or hunt.oakPatrol) then hunt.exits = hunt.visibleDirections(exits, hunt.room) end
         local pursuit = hunt.pursuit
         if hunt.readingRoom and pursuit then
             if pursuit.destination == hunt.room or pursuit.departed then
@@ -5732,6 +5753,12 @@ end
 local ensureRighteousGlobe
 
 local function move(direction, kind, scoutPassingThrough)
+    -- A queued scout or chase can outlive the view that supplied its exits.
+    if hunt.blockedExit(hunt.room, direction) or hunt.blockedExit(roomId(), direction) then
+        hunt.pursuit, hunt.scoutScan, hunt.pendingDirection = nil, nil, nil
+        hunt.needsLook, hunt.lookAfter = true, getEpoch() + 0.25
+        return
+    end
     hunt.pendingDirection, hunt.exits = { direction = direction, room = hunt.room, checkRoom = true,
         scoutPassingThrough = scoutPassingThrough }, {}
     hunt.roomClear = false
@@ -7011,7 +7038,8 @@ local function tick()
     if hunt.scoutPassingThrough and (not hunt.walk or not hunt.scoutEnabled) then hunt.scoutPassingThrough = nil end
     if hunt.scoutPassingThrough and not hunt.lowHealthRetreat and not following
         and hunt.inScope and not hunt.readingRoom and not hunt.needsLook and not hunt.roomObscured then
-        local targets = hunt.scoutRoomCount(hunt.currentRoomMobs, hunt.scoutPassingThrough, hunt.isOakRoom(hunt.roomTitle))
+        local targets = hunt.scoutRoomCount(hunt.currentRoomMobs, hunt.scoutPassingThrough, hunt.isOakRoom(hunt.roomTitle),
+            hunt.crystalCavern(hunt.roomTitle, hunt.room))
         if targets ~= nil then
             hunt.scoutPassingThrough = nil
         else
@@ -7769,6 +7797,9 @@ local function showStatusBox(grindCommand)
     else
         local patrol = hunt.oakPatrol
         rows[#rows + 1] = { "Area", patrol and (patrol.kind == "lair" and "Ork Lair (7953–7963)" or "Oak Woods and clearings") or "Any area" }
+        if active and hunt.crystalCavern(hunt.roomTitle, hunt.room) then
+            rows[#rows + 1] = { "Local targets", "Spiders only" }
+        end
         rows[#rows + 1] = { "Target mode", hunt.targetMode }
         rows[#rows + 1] = { "Walking", hunt.walk == true }
         if hunt.scoutEnabled and hunt.scoutBlockedAtNight() then

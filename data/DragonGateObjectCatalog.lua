@@ -1,5 +1,6 @@
 -- Keywords used in ordinary player commands.
 return {
+    ["yellowed ork teeth"] = "ork",
     ["short iron hatchet"] = "hatchet",
     ["short iron mace"] = "mace",
     ["copper armor"] = "armor",

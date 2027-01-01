@@ -1,5 +1,8 @@
 -- Starter targets observed in ordinary player rooms.
 return {
+    ["turquoise crystalline spider"] = "spider",
+    ["amethyst crystalline spider"] = "spider",
+    ["matron crystalline spider"] = "spider",
     ["silver golem"] = "golem",
     ["gnomish tinkerer"] = "tinkerer",
     ["grave robber"] = "robber",

@@ -240,5 +240,6 @@ return {
     ["worn leather city guardsman armor"] = { cost = 123, kind = 2 },
     ["worn leather money belt"] = { cost = 57, kind = 39 },
     ["yellow suede chamois gloves"] = { cost = 53, kind = 28 },
+    ["yellowed ork teeth"] = { cost = 60, kind = 29 },
     ["yellowed yellowed fungus"] = { cost = 50, kind = 17 },
 }

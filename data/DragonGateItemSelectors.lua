@@ -405,5 +405,6 @@ return {
     ["worry stone"] = { ground = { "worry" }, groundMisses = { ["stone"] = true }, shop = { "worry" }, shopMisses = { ["stone"] = true } },
     ["yellow suede chamois gloves"] = { ground = { "glove" }, shop = { "gloves" } },
     ["yellowed fungus"] = { food = true },
+    ["yellowed ork teeth"] = { ground = { "ork" } },
     ["yellowed yellowed fungus"] = { food = true },
 }

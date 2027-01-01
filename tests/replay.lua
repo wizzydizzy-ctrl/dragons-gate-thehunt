@@ -151,6 +151,84 @@ if arg[3]=="rank" then
  start("missile",mob)
  nextCommand("nock dart")
  nextCommand("fire golem")
+elseif arg[3]=="cavern" then
+ snapshot.stale=true
+ gmcp.Room.Info={name="Crystal Cavern",num=10656}
+ gmcp.Char.Status={name="Tester",class="Draco",race="Dragon"}
+ state.spells={known=true,items={{number=1,name="dragon dart"},{number=2,name="dragon vigor"}}}
+ state.runes={items={{name="Dragon",remaining=53},{name="Vigor",remaining=45}}}
+ state.runes_read_at=now
+ local spider="the 1st turquoise crystalline spider"
+ local bats="the 1st immense lichen bat and the 2nd immense lichen bat"
+ local mixed="the 1st immense lichen bat, the 2nd immense lichen bat, and "..spider
+ local function cavern(list,exits,player)
+  line("[Crystal Cavern]")
+  line("This area is not illuminated.")
+  if list then line("You see "..list..".") end
+  if player then line("In the area is "..player.." the Drake.") end
+  line("Obvious paths: "..(exits or "north northeast south* west northwest.") )
+  line(">")
+ end
+ local function setup()
+  reset()
+  entry.run("start","thehunt")
+  entry.run("loot off","thehunt")
+  entry.run("wset spells","thehunt")
+  entry.run("group on","thehunt")
+  entry.run("monlimit 1","thehunt")
+  entry.run("monlimit on","thehunt")
+  state.runes_read_at=now
+ end
+ line("Ally is following you.")
+ line("Attack strategy set to: Frenzied")
+ setup()
+ cavern(mixed,nil,"Ally")
+ assert(engine.livingMobCount==1 and engine.target=="spider")
+ assert(table.concat(engine.exits,",")=="north,northeast,west,northwest")
+ nextCommand("invoke 1 at spider")
+ line("The turquoise crystalline spider turns and runs south!")
+ assert(not engine.pursuit)
+ setup()
+ cavern(bats)
+ assert(engine.roomClear and not engine.target)
+ entry.run("scout off","thehunt")
+ entry.run("walk on","thehunt")
+ cavern(bats,"s* west.")
+ nextCommand("west")
+ setup()
+ cavern(spider,nil,"Stranger")
+ noSend(1)
+ setup()
+ entry.run("strip on","thehunt")
+ cavern("the 1st immense lichen bat corpse and "..spider.." corpse")
+ nextCommand("strip spider")
+ setup()
+ entry.run("scout on","thehunt")
+ entry.run("walk on","thehunt")
+ cavern(nil,"north south* west.")
+ local before=#sent
+ step(1)
+ assert(#sent==before+2 and sent[before+1]=="look north" and sent[before+2]=="look west",table.concat(sent,", "))
+ cavern(bats)
+ cavern(mixed)
+ nextCommand("west")
+ setup()
+ vitals.hp=40
+ cavern(spider,"south* east.")
+ nextCommand("east")
+ setup()
+ cavern(spider.." and the 1st amethyst crystalline spider","west south*.")
+ nextCommand("west")
+ setup()
+ cavern("the 1st matron crystalline spider (wearing a small gold collar) and "..spider)
+ assert(not engine.target)
+ assert(engine.blockedExit("10656","s") and not engine.blockedExit(10656,"southeast"))
+ assert(not engine.blockedExit(10655,"south"))
+ for _,command in ipairs(sent) do assert(command~="south" and command~="look south",command) end
+ assert(engine.scoutRoomCount(mixed,1,false,true)==1)
+ assert(engine.scoutRoomCount(bats,1,false,true)==0)
+ assert(engine.scoutRoomCount("the 1st silver golem",1,false,false)==1)
+ assert(engine.scoutRoomCount("the 1st silver golem",1,false,true)==0)
 elseif arg[3]=="posture" then
  vitals.hp=120
  start("claws")
