@@ -136,7 +136,7 @@ if name == "TheHunt" then
     savedFields.walkPreference, savedFields.crowdEnabled = "boolean", "boolean"
 end
 local defaults = {}
-local settingsKey
+local settingsKey, backpackKey
 
 local function loadSettings()
     if name == "GrindShield" then return end
@@ -150,6 +150,10 @@ local function loadSettings()
         if race == "" or (class == "" and race ~= "dragon") then return false end
     end
     local key = table.concat({race, class, effective}, ":")
+    if name == "TheHunt" then
+        backpackKey = "backpack/" .. status.name:lower()
+        engine.backpackEnabled = settings[backpackKey] == true
+    end
     if settingsKey == key then return true end
     local switchingProfile = settingsKey ~= nil
     settingsKey = key
@@ -179,6 +183,7 @@ local function saveSettings()
     local snapshot = {}
     for field in pairs(savedFields) do snapshot[field] = engine[field] end
     settings[settingsKey] = snapshot
+    if backpackKey then settings[backpackKey] = engine.backpackEnabled == true end
     if not writeJSON("settings.json", settings) then package.say("Could not save settings.") end
 end
 
@@ -287,13 +292,13 @@ end
 local switches = "on off"
 local loot = { "coins items on off", { coins = switches, items = switches } }
 local commands = "start stop status/stat stats debug help check update rollback wset turn walking/walk scout rotate monlimit group crowd "
-    .. "share loot/looting coins items strip/stripping healup breakbags stance area targets healer vigor"
+    .. "share loot/looting coins items strip/stripping healup breakbags backpack stance area targets healer vigor"
 local arguments = {
     vigor = "auto on off status/stat/stats", start = "all", loot = loot, wset = styles, stance = "auto normal aggressive frenzied careful defensive",
     area = "auto any oak lair", targets = "undead living/non-undead both",
     turn = switches, walking = switches, scout = switches, rotate = switches, monlimit = switches,
     group = switches, crowd = switches, share = "on off status/stats", healer = "off",
-    coins = switches, items = switches, strip = switches, healup = switches, breakbags = switches,
+    coins = switches, items = switches, strip = switches, healup = switches, breakbags = switches, backpack = switches,
 }
 
 function package.run(action, aliasName)

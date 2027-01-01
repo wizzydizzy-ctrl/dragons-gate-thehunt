@@ -1755,6 +1755,78 @@ elseif arg[3]=="nest" or arg[3]=="biggerbag" then
  line("You place the steelwood handled iron flanged mace within your open reed basket.")
  assert(engine.lairLoot.itemCount==2 and #engine.lairLoot.pending==0)
  assert(not table.concat(sent,","):find("backpack"))
+elseif arg[3]=="backpacks" then
+ assert(not engine.backpackEnabled)
+ entry.run("bac on","thehunt")
+ assert(engine.backpackEnabled,table.concat(notices," "))
+ local api=DGCore and DGCore.modules.huntPacks
+ if api then
+  local bag="large leather backpack"
+  local function inventory(extra)
+   line("Items equipped:")
+   line("An iron shield [4.0 lbs] (left hand)")
+   line("Items carried:")
+   line("An open large leather backpack [7.5 lbs]")
+   line("An open large leather backpack [9.0 lbs]")
+   line("A short iron mace [2.0 lbs]")
+   if extra then line(extra.." [1.0 lb]") end
+   line("Your inventory totals 22.5 lbs.")
+  end
+  local function begin(restart)
+   local n=#sent
+   entry.run("start","thehunt")
+   if #sent==n then nextCommand("inventory") else assert(sent[#sent]=="inventory",table.concat(sent,",")) end
+   inventory()
+   nextCommand("look in backpack")
+   line("Inside the open large leather backpack you see a short iron rapier, an iron shield,")
+   line("a small lantern, and a wooden torch.")
+   nextCommand("look in 2 backpack")
+   line(restart and "Inside the open large leather backpack you see a mining pick." or "There is nothing inside that.")
+   nextCommand("look")
+   assert(engine.packSession and engine.packSession.phase=="ready")
+   assert(not engine.packSession.book:canStore(bag,"iron shield"))
+  end
+  begin(false)
+  view("A mining pick is here.")
+  nextCommand("inventory");inventory()
+  nextCommand("get mining");line("You pick up a mining pick.")
+  -- Use the acknowledged pickup in the current inventory.
+  nextCommand("put mining in backpack")
+  assert(not api.load("Tester"):pending())
+  line("Sorry, but that cannot hold anything else.")
+  nextCommand("put mining in 2 backpack")
+  line("You place the mining pick within your open large leather backpack.")
+  assert(api.load("Tester"):pending() and not api.load("Other"):pending())
+  reset()
+  begin(true)
+  assert(api.load("Tester").data[bag].loot["mining pick"]==1)
+  assert(api.load("Tester").data[bag].base["wooden torch"]==1)
+  assert(not engine.packEligible("iron shield") and not engine.packEligible("wooden torch"))
+  view("A closed reed basket is here.")
+  nextCommand("inventory");inventory()
+  nextCommand("get basket");line("You pick up a closed reed basket.")
+  nextCommand("inventory");inventory("A closed reed basket")
+  nextCommand("open basket");line("You open the closed reed basket.")
+  nextCommand("get coin from basket");line([[I don't see any "coin" in there!]])
+  nextCommand("look in basket");line("There is nothing inside that.")
+  nextCommand("put basket in backpack")
+  line("It's too small to hold something that large!")
+  nextCommand("put basket in 2 backpack")
+  line("Sorry, but that's too heavy to put in there.")
+  assert(not engine.storeBackpack(engine.lairLoot))
+  assert(not api.load("Tester").data[bag].loot["reed basket"])
+  entry.run("backpack off")
+  assert(not engine.packSession and api.load("Tester"):pending())
+  stop()
+  line("You remove the mining pick from your open large leather backpack.")
+  assert(not api.load("Tester"):pending())
+  gmcp.Char.Status.name="Other"
+  entry.run("status")
+  assert(not engine.backpackEnabled)
+ else
+  entry.run("start")
+  assert(engine.running and not engine.packSession)
+ end
 else error("Unknown scenario")
 end
 print("PASS",arg[3],table.concat(sent,", "))

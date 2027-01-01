@@ -2947,6 +2947,7 @@ hunt.lairPackWords = {
 
 function hunt.lairPackSelector(inventory, item)
     local name = item.name
+    if not hunt.packEligible(name) then return end
     if hunt.isPersonalHandGear(name) or isFoodOrDrink(name) or containerInfo(name)
         or name:match("^broken ") or name:match("^ruined ") or name:match("%f[%a]packs?%f[%A]$")
         or name:match("%f[%a]quivers?%f[%A]") or name:match("%f[%a]runes?%f[%A]") then return end
@@ -3124,6 +3125,7 @@ function hunt.packChoices(p)
     local bags, closed = {}, {}
     for _, row in ipairs(p.inventory) do
         if row.bag and row.carried and not row.backpack and row.quantity == 1
+            and hunt.packEligible(row.bag)
             and (row.state == "open" or row.state == "closed")
             and not (row.state == "closed" and p.rejectedClosed and p.rejectedClosed[row.bag]) then
             local selector = hunt.carriedContainerSelector(p.inventory, row.bag, row.state)
@@ -3370,6 +3372,7 @@ local function observeGroundPickup(line, prompt)
     end
     if confirmed then
         hunt.pickupTried[pending.keyword] = nil
+        if not pending.interleaved then hunt.packPickup(name,word) end
         local packing = hunt.lairPacking()
         local rogue = hunt.rogueStow
         if packing and not pending.interleaved and pending.keyword ~= "coin" and not isFoodOrDrink(name) and not containerInfo(name)
@@ -3379,7 +3382,7 @@ local function observeGroundPickup(line, prompt)
                 packing.inventory[#packing.inventory + 1] = { name = name, quantity = 1, carried = true }
             end
         end
-        if rogue and name == rogue.dagger then
+        if rogue and name == rogue.dagger and hunt.packEligible(name) then
             if packing then packing.inventory, packing.scanned = nil, nil end
             hunt.rogueStow = nil
             if not pending.interleaved then
@@ -3653,6 +3656,7 @@ local function observeContainerWork(line, prompt)
         if item then
             local name, _, state = containerInfo(item)
             if name == expected and state ~= "broken" then
+                if not work.daggerInterleaved then hunt.packPickup(name,work.keyword) end
                 hunt.removeGroundContainer(item)
                 work.pickedState = state
                 if work.lair then hunt.lairLoot.inventory, hunt.lairLoot.scanned = nil, nil end
@@ -5240,6 +5244,7 @@ local function onOutput(line)
     hunt.observeDaylightShield(line, now)
     hunt.gear:observe(line, now)
     if not hunt.running then return end
+    if hunt.packSession and hunt.character==select(2,vitals()) then hunt.observeBackpacks(line) end
     local wasAtReserve = hunt.gearInventoryFull
     if not hunt.grindTurning then hunt.observeLootCapacity(line) end
     local practice = hunt.weaponPractice
@@ -5795,6 +5800,7 @@ end
 
 function hunt.stop(reason)
     if not hunt.running then return end
+    hunt.packSession = nil
     hunt.pickupRequest, hunt.scoutScan = nil, nil
     hunt.sampleSession(getEpoch(), true)
     if hunt.session then hunt.session.ended = getEpoch() end
@@ -6075,6 +6081,181 @@ function hunt.queueStripPickup(now, data)
     if hunt.containerWork and hunt.containerWork.waiting then hunt.containerWork.waiting = deadline end
 end
 
+-- The ledger lives in Core so the seller can use it after the hunt or
+-- client has stopped. Only this session's confirmed pickups can be stowed.
+function hunt.beginBackpacks()
+    hunt.packSession = nil
+    if not hunt.backpackEnabled or hunt.grindTurning then return end
+    local api = DGCore and DGCore.modules and DGCore.modules.huntPacks
+    local book = api and api.load(hunt.character)
+    if not book then
+        return message(api and "Cannot read backpack history. Leaving backpacks alone."
+            or "Backpack storage needs DGCore. Run dgcore update.")
+    end
+    hunt.packSession = {api=api, book=book, initial={}, picked={}, ready={}, copies={}, tried={}, rows={}, phase="start"}
+end
+
+function hunt.pauseBackpacks(reason)
+    hunt.packSession = nil
+    message(reason .. " Hunting continues without backpack storage.")
+end
+
+function hunt.packRequest(s, command, phase, job)
+    s.phase, s.job, s.deadline = phase, job, getEpoch()+6
+    hunt.sendingLoot = true
+    issue(command,0.25,"backpack")
+    hunt.sendingLoot = nil
+    return true
+end
+
+function hunt.backpackStep(now)
+    local s = hunt.packSession
+    if not s or s.phase=="ready" then return false end
+    if hunt.lowHealthRetreat or hunt.heartRecovery or (tonumber(vitals().hp) or 0)<=50 then
+        if s.deadline then hunt.pauseBackpacks("Recovery interrupted the backpack check.") end
+        return false
+    end
+    if s.deadline then
+        if now<s.deadline then return true end
+        hunt.pauseBackpacks("Backpack reply timed out.")
+        return false
+    end
+    if hunt.containerWork or hunt.pickupRequest or hunt.lootSwap or hunt.postureReply or hunt.treatReply
+        or hunt.stripReply or hunt.scoutScan or hunt.lookDeadline or hunt.lowHealthRetreat
+        or hunt.heartRecovery or (hunt.target and not hunt.roomClear) then return false end
+    local refresh = DGHUD and DGHUD.controller and DGHUD.controller.quiet_refresh
+    if type(refresh)=="table" and (refresh.active or (refresh.pack and refresh.pack.request)) then return false end
+    if s.phase=="start" then return hunt.packRequest(s,"inventory","inventory") end
+    local job = table.remove(s.todo,1)
+    if job then return hunt.packRequest(s,"look in "..job.selector,"inspect",job) end
+    if not next(s.ready) then
+        hunt.pauseBackpacks("No usable open carried backpack found.")
+    else
+        for bag,items in pairs(s.ready) do
+            if not s.book:snapshot(bag,items,s.copies[bag]) then
+                hunt.pauseBackpacks("Cannot save the starting backpack.")
+                return false
+            end
+        end
+        s.phase = "ready"
+        message("Saved starting backpack contents for "..hunt.character..".")
+    end
+    return false
+end
+
+function hunt.observeBackpacks(line)
+    local s = hunt.packSession
+    local lower = line:lower()
+    local api = s.api
+    if s.phase=="inventory" then
+        if lower=="items equipped:" or lower=="items carried:" then
+            if s.carried or (s.equipped and lower=="items equipped:") then
+                return hunt.pauseBackpacks("Overlapping inventory reports.")
+            end
+            s.carried = lower=="items carried:"
+            s.equipped = s.equipped or not s.carried
+        elseif lower:match("^your inventory totals ") then
+            if not hunt.validLootReport({sawEquipped=s.equipped,carriedWeight=s.weight},lower,s.carried) then
+                return hunt.pauseBackpacks("Incomplete starting inventory.")
+            end
+            s.todo, s.deadline, s.phase = api.list(s.rows), nil, "next"
+        elseif s.equipped or s.carried then
+            local label,weight = lower:match("^(.-)%s+%[([%d%.]+)%s+lbs?%]")
+            if label and tonumber(weight) then
+                local name = api.clean(label)
+                s.initial[name] = true
+                s.rows[#s.rows+1] = {name=name, carried=s.carried, state=select(3,containerInfo(label)),
+                    quantity=tonumber(label:match("^(%d+)%s+")) or 1}
+                if s.carried then s.weight = (s.weight or 0) + tonumber(weight) end
+            elseif lower:find("lb",1,true) then return hunt.pauseBackpacks("Unreadable starting inventory.") end
+        end
+    elseif s.phase=="inspect" then
+        local contents = api.contents(s.job,line)
+        if contents~=nil then
+            if not contents then return hunt.pauseBackpacks("Could not verify the starting backpack.") end
+            s.copies[s.job.name] = s.job.copies
+            api.merge(s.ready,s.job,contents)
+            s.job, s.deadline, s.phase = nil, nil, "next"
+        end
+    elseif s.phase=="put" then
+        local ok = s.book:transfer(s.job,line,false)
+        if ok==false then return hunt.pauseBackpacks("Backpack deposit could not be verified or saved.") end
+        if ok or lower:match("^sorry, but ") or lower:match("^i don't see ") or lower:match("^you can't ")
+            or lower:match("^it's too small") or lower:match("^it's closed") or lower:match("^that's too large")
+            or lower:match("^that won't fit") or lower:match("^you have no ") then
+            if ok then
+                s.picked[s.job.item] = nil
+                if hunt.lairLoot then
+                    local p = hunt.lairLoot
+                    p.scanned, p.inventory, p.active, p.itemCount = nil, nil, nil, nil
+                    if p.bagCounts then p.bagCounts[s.job.item] = nil end
+                end
+            end
+            s.job, s.deadline, s.phase = nil, nil, "ready"
+        end
+    elseif s.phase=="ready" then
+        local lost = lower:match("^you place (.-) within ") or lower:match("^you drop (.+)%.$")
+            or lower:match("^you throw (.-) which ") or lower:match("^you ready (.+)%.$")
+        if lost then s.picked[api.clean(lost)] = nil end
+        local removed = lower:match("^you remove (.-) from your .-backpack%.$")
+        if removed then s.initial[api.clean(removed)] = true end
+    end
+end
+
+function hunt.packPickup(label,word)
+    local s = hunt.packSession
+    if not s or s.phase~="ready" then return end
+    local name = s.api.clean(label)
+    if not s.initial[name] and s.api.allowed(name) and not isFoodOrDrink(name) then
+        s.picked[name] = word
+    end
+end
+
+function hunt.packEligible(name)
+    if not hunt.backpackEnabled or hunt.grindTurning then return true end
+    local s = hunt.packSession
+    if not s then return true end
+    if s.phase~="ready" or s.initial[name] or not s.picked[name] then return false end
+    for _,bag in pairs(s.book.data) do
+        if bag.base[name] or bag.loot[name] then return false end
+    end
+    return true
+end
+
+function hunt.storeBackpack(p)
+    local s = hunt.packSession
+    if not s or s.phase~="ready" or not next(s.picked) then return false end
+    if hunt.lootSwap or hunt.pickupRequest or hunt.savedBags[1] or hunt.rogueStow then return false end
+    local list, counts = s.api.list(p.inventory), {}
+    for _,row in ipairs(p.inventory) do
+        local name = s.api.clean(row.name)
+        counts[name] = (counts[name] or 0)+row.quantity
+    end
+    for _,row in ipairs(p.inventory) do
+        local name = s.api.clean(row.name)
+        if row.carried and counts[name]==1 and s.picked[name] and not s.initial[name] and not row.backpack
+            and row.state~="broken" and not (p.waterBarrels and p.waterBarrels[name]) then
+            local selector
+            if row.bag then
+                selector = hunt.carriedContainerSelector(p.inventory,row.bag,row.state)
+            else
+                selector = hunt.lairPackSelector(p.inventory,{name=name,word=s.picked[name],picked=true})
+            end
+            if selector then
+                for _,dest in ipairs(list) do
+                    local key = dest.selector.."/"..name
+                    if s.ready[dest.name] and s.copies[dest.name]==dest.copies
+                        and not s.tried[key] and s.book:canStore(dest.name,name) then
+                        s.tried[key],dest.item = true,name
+                        return hunt.packRequest(s,"put "..selector.." in "..dest.selector,"put",dest)
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
 function hunt.packLairLoot(now)
     local packing = hunt.lairPacking()
     if not packing or hunt.containerWork or hunt.deferPacking() then return false end
@@ -6088,7 +6269,7 @@ function hunt.packLairLoot(now)
     -- Collect the remaining drops before processing carried containers.
     if #hunt.orkContainers > 0 and not hunt.gearInventoryFull then return false end
     hunt.containerWork = hunt.planPacking(packing)
-    if not hunt.containerWork then return false end
+    if not hunt.containerWork then return hunt.storeBackpack(packing) end
     return lootOrkContainer(now)
 end
 
@@ -7555,6 +7736,7 @@ local function tick()
     end
     if hunt.stripWindow and now >= hunt.readyAt then hunt.queueStripPickup(now, data) end
     if now < math.max(hunt.readyAt, hunt.gmcpReadyAt, hunt.textReadyAt, hunt.lootReadyAt) then return end
+    if hunt.packSession and hunt.backpackStep(now) then return end
     if hunt.postureReply then
         if now >= hunt.postureReply.deadline then hunt.resync("posture", hunt.postureReply.kind, now) end
         return
@@ -8197,6 +8379,7 @@ function hunt.start(allMobs, readyAt, grindTurning, previous)
         message(huntAreaStatus() .. (hunt.walk and " Auto-walk on." or " Auto-walk off.")
             .. " Type thehunt stop to stop.")
     end
+    hunt.beginBackpacks()
     hunt.timer = tempTimer(0.125, tick, true)
     tick()
 end
@@ -8317,6 +8500,20 @@ end
 
 -- Register new switches here to give them the same toggle and on/off commands.
 local huntToggles = {
+    backpack = {
+        field = "backpackEnabled",
+        status = function()
+            if not hunt.backpackEnabled then return "Backpack storage off." end
+            if not (DGCore and DGCore.modules and DGCore.modules.huntPacks) then
+                return "Backpack storage needs DGCore. Run dgcore update."
+            end
+            return "Backpack storage on. Open your backpacks before starting. Enable items and turn breakbags off."
+        end,
+        changed = function(enabled)
+            if not enabled then hunt.packSession = nil
+            elseif hunt.running then hunt.beginBackpacks() end
+        end,
+    },
     breakbags = {
         field = "breakBagsEnabled",
         status = function() return hunt.breakBagsEnabled and "Break empty loot bags on." or "Break empty loot bags off." end,
@@ -8552,6 +8749,11 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Coin pickup", hunt.coinsEnabled }
         rows[#rows + 1] = { "Item pickup", active and hunt.inventoryPaused and "Paused (inventory)" or hunt.itemsEnabled }
         rows[#rows + 1] = { "Break empty loot bags", hunt.breakBagsEnabled }
+        local packStatus = hunt.backpackEnabled == true
+        if packStatus and (not hunt.itemLootActive() or hunt.breakBagsEnabled or active and not hunt.packSession) then
+            packStatus = "Paused"
+        end
+        rows[#rows + 1] = { "Backpack storage", packStatus }
         rows[#rows + 1] = { "Corpse stripping", hunt.stripEnabled }
         rows[#rows + 1] = { "Heal up to 85%", hunt.healUpEnabled }
         local enabled, slot = hunt.vigorPreference(name)
@@ -8605,7 +8807,7 @@ function hunt.command(action, commandName)
                 .. "Use wset to select the attack style.", "GrindTurning")
         else
             message("thehunt toggles the session. Explicit commands: start, stop, status, stats, debug, help.\n"
-                .. "Toggles: turn, walking, scout, rotate, monlimit, group, crowd, share, loot, loot coins, loot items, strip, healup, breakbags. Add on or off to set a toggle.\n"
+                .. "Toggles: turn, walking, scout, rotate, monlimit, group, crowd, share, loot, loot coins, loot items, strip, healup, breakbags, backpack. Add on or off to set a toggle.\n"
                 .. "Use thehunt vigor NUMBER|auto|on|off|status for your own Vigor. A bare vigor toggles it.\n"
                 .. "Use thehunt crowd [on|off] for group retreat at 5+ living mobs without a healer. Defaults off. Monlimit takes precedence.\n"
                 .. "Use thehunt monlimit NUMBER to set the maximum living monsters.\n"
@@ -8739,6 +8941,7 @@ function hunt.command(action, commandName)
             lines[#lines + 1] = huntToggles.monlimit.status()
             lines[#lines + 1] = huntToggles.crowd.status()
             lines[#lines + 1] = huntToggles.rotate.status()
+            lines[#lines + 1] = huntToggles.backpack.status()
             if hunt.namedHealer then lines[#lines + 1] = "Designated group healer: " .. hunt.namedHealer .. "." end
             local resting = seatedGroupmate()
             if resting then lines[#lines + 1] = "Movement waiting for " .. resting .. " to stand." end
@@ -8799,6 +9002,16 @@ local ok, err = pcall(function()
         if stance then stance.observe(trimmed) end
         observeRighteousGlobe(trimmed)
         if observeRunes(trimmed) and hunt.running then releaseActionDelay() end
+        if not hunt.grindTurning and trimmed:match("^You remove .- from your .-backpack%.$") then
+            local api = DGCore and DGCore.modules and DGCore.modules.huntPacks
+            local selling = DGItemTools and DGItemTools.activeMode and DGItemTools.activeMode()=="sellhunt"
+            if api and not selling then
+                local _,player = vitals()
+                local session = hunt.packSession
+                local ledger = session and hunt.character==player and session.book or api.load(player)
+                if ledger then ledger:manualRemoval(trimmed) end
+            end
+        end
         if hunt.running then onOutput(line) end
     end))
     local function addEvent(event, handler)
@@ -8827,6 +9040,16 @@ local ok, err = pcall(function()
         command = normalized(command)
         local verb = command:match("^%a+")
         local direction = shortDirections[command] or command
+        local session = hunt.packSession
+        if session and not hunt.sendingLoot then
+            if session.deadline and (command:match("^l%a*%s+in%s") or command=="inv" or command=="inventory"
+                or verb=="put" or verb=="get" or verb=="take" or verb=="drop" or verb=="give") then
+                hunt.pauseBackpacks("Another inventory command interrupted the backpack check.")
+            elseif verb=="get" or verb=="take" or verb=="give" or verb=="drop" or verb=="put" then
+                session.picked = {}
+                if hunt.containerWork then hunt.containerWork.daggerInterleaved = true end
+            end
+        end
         -- A manual command may have used the available type-ahead slot.
         hunt.stripWindow = nil
         if hunt.stripReply and hunt.stripReply.began then hunt.stripReply.contested = true end

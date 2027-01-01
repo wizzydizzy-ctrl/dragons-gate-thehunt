@@ -50,6 +50,23 @@ thehunt update
 thehunt rollback
 ```
 
+## Optional backpack storage
+
+Backpack storage starts **off** and is saved separately for each character. Run `dgcore update` first. Open all the backpacks you want to use. Keep item pickup on and bag breaking off.
+
+```text
+thehunt items on
+thehunt breakbags off
+thehunt backpack on
+thehunt start
+```
+
+TheHunt checks inventory and looks in each open carried backpack before packing. It uses ordinary loot bags first, then tries spare backpack space for eligible hunt pickups and loot containers. It tries another open backpack if a deposit fails for size or weight. It leaves items that do not fit in inventory. Starting gear, duplicate descriptions and unconfirmed deposits are excluded from the sale record. Backpacks with the same name are checked together.
+
+`thehunt backpack` toggles storage. `thehunt backpack off` stops new deposits. Confirmed loot stays recorded when you stop, restart or disable storage. `thehunt status` shows the switch. If storage pauses, check that your backpacks are open and restart the hunt. The record stays in your local profile.
+
+At the shop, stop hunting and use `sellhunt preview` to check what can be retrieved. Use `sellhunt start` to sell. Only recorded backpack deposits are eligible for withdrawal. Keep personal items out of loot containers and avoid swapping identical items between sessions. The game identifies them by description.
+
 ## Choosing your Vigor slot
 
 Run `info runespells` and find the number before your prepared Vigor spell. If Dragon Vigor is in slot 2, use `thehunt vigor 2` or `thehunt vig 2`. The number turns self Vigor on and is saved separately for each character. TheHunt verifies the spell, eligibility, runes, fatigue and weapon readiness before casting. If the slot changes, set the new number or return to automatic selection.
@@ -90,10 +107,10 @@ Estimated profit per hour uses the change in your coin balance plus the estimate
 - Can walk through normal exits, avoid immediately doubling back, and follow a fleeing target when appropriate. It skips exits that return to the same room. Walking starts on for new profiles. `cemhunt start` limits the hunt to the Old Cemetery.
 - When auto-walking enters Oak Woods, Woodland Clearing, or Large Grassland Clearing, it uses the loaded Mudlet map to stay there and favors the least recently visited rooms. If it leaves, it looks for a mapped route back. `thehunt area oak` enables this patrol from outside the area, `thehunt area any` allows all areas for the session, and `thehunt area auto` restores automatic detection.
 - Starting inside Ork Lair automatically patrols rooms 7953–7963, including the Ork-hai Chambers and Whispering Cave. The open inner stone door connects the chambers to Nokka’s room. The patrol hunts Ork-ra, chieftains, and other supported hostile mobs, and keeps automatic walking and chases within the lair. Use `thehunt area lair` to select it explicitly.
-- With item pickup on and bag breaking off, TheHunt packs ordinary loot in soft bags first. It recognizes the multicolored patched cotton carry-all as a container. Equipped gear, personal backpacks and safety deposit boxes stay untouched.
+- With item pickup on and bag breaking off, TheHunt packs ordinary loot in soft bags first. It recognizes the multicolored patched cotton carry-all as a container. It skips equipped gear and safety deposit boxes. Personal backpack space requires `thehunt backpack on`.
 - If a put fails, TheHunt checks the contents again if they have changed since the last look. For an oversized item or a loaded bag, it favors a suitable box, chest or coffer. It uses known fits, size, reported weight and contents to choose where to try next. It can open a spare, skips locks and avoids containers holding a barrel of water. Only the game's reply confirms a fit.
 - The two-handed longspear goes to a chest or coffer first. A large enchanting bearskin pouch can also hold it. TheHunt skips the crafted hemp sack and scuffed steelwood box for that spear, but can still use them for smaller loot.
-- Full bags move intact. A later baggy sack no longer hides earlier bags from the packing routine. Identical bags and uncertain positions are skipped. After a weight refusal, TheHunt skips items of the same weight or heavier for that container until the next inventory scan. It still tries lighter items and other containers. A size refusal skips only that pairing. A full container stops receiving loot. Above 20 occupied slots, including equipped gear, TheHunt can also nest partially filled bags, fullest first. It never puts a hard container inside another container.
+- Full bags move intact. A later baggy sack no longer hides earlier bags from the packing routine. Identical bags and uncertain positions are skipped. After a weight refusal, TheHunt skips items of the same weight or heavier for that container until the next inventory scan. It still tries lighter items and other containers. A size refusal skips only that pairing. A full container stops receiving loot. Above 20 occupied slots, including equipped gear, TheHunt can also nest partially filled bags, fullest first. Hard containers stay out of smaller loot bags. With backpack storage enabled, the game decides whether a backpack can hold one.
 - If nothing fits, TheHunt keeps the loot in inventory and continues hunting. A new container gives it another chance to pack. An unanswered contents check skips that container. An unanswered put for a nested bag triggers an inventory check.
 - `thehunt breakbags` toggles whether the regular loot routine can break and discard suitable containers after removing coins. It starts off. Use `thehunt breakbags on` or `thehunt breakbags off` to set it explicitly. Enabling it disables automatic packing.
 - In Oak Woods, Woodland Clearing, and Large Grassland Clearing, TheHunt prioritizes orks and skips eagles and shades for combat, chases, scouting, monster limits, and corpse stripping. It also skips stripping rabbit corpses in these rooms.
