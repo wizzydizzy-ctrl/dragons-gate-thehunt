@@ -67,7 +67,7 @@ TheHunt looks around, chooses a supported target and closes the distance if need
 
 ## 4. How recovery works
 
-- **During combat** a Drake tries Dragon Vigor at **10 fatigue or less**. With slot 2 selected, a character named Arin would send `invoke 2 at Arin`. TheHunt fills in your name. It needs enough fatigue for the cast plus one spare, normally 4 points. It waits for Vigor pulses before recasting.
+- **During combat** a Drake tries Dragon Vigor at **20 fatigue or less**. With slot 2 selected, a character named Arin would send `invoke 2 at Arin`. TheHunt fills in your name. It needs enough fatigue for the cast plus one spare, normally 4 points. It waits for Vigor pulses before recasting.
 - **Below 8 fatigue** claws normally wait for recovery. This leaves 4 for double claw, 3 for the next weave and 1 spare. Use `thehunt debug` to check the slot, fatigue and runes. If the stage is missing, type `info` and recheck `thehunt status`. If Vigor is unavailable, watch your fatigue and use `thehunt stop` if you need to intervene.
 - **After the fight** TheHunt finishes enabled looting. In a clear room it recovers below 20 fatigue and waits for 20 or your lower maximum before walking. It can rest if it cannot cast. With `healup` on, it sits and treats to above 85% HP, then stands.
 - **At 50 HP or less** the Drake tries to finish enabled looting, find a clear room and recover. This is 50 hit points. If a monster interrupts recovery, it can fight again above 50% health and finish treating afterward. Disabling routine healing leaves emergency recovery active.

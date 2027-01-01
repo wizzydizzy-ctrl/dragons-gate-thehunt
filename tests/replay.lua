@@ -1083,7 +1083,7 @@ elseif arg[3]=="winged" then
  state.spells={known=true,items={{number=2,name="dragon vigor"}}}
  state.runes={items={{name="Dragon",remaining=53},{name="Vigor",remaining=45}}}
  entry.run("vigor auto","thehunt")
- vitals.fatigue=10;state.runes_read_at=now
+ vitals.fatigue=20;state.runes_read_at=now
  start("claws","You see the 1st turquoise crystalline spider.")
  line("You are Another Dragon, a 1st stage Dragon.")
  assert(engine.dragonHuntStage()=="")
@@ -1179,6 +1179,7 @@ elseif arg[3]=="vigor" then
  assert(notices[#notices]:find("Vigor slot") and notices[#notices]:find("Self Vigor"))
  combat(10,"invoke 3 at Tester")
  check("off",false,3)
+ combat(20,"claw golem")
  combat(10,"claw golem")
  check("",true,3)
  check("0",true,3)
@@ -1191,7 +1192,9 @@ elseif arg[3]=="vigor" then
  check("auto",true,nil)
  combat(10,"invoke 2 at Tester")
  check("2",true,2)
- combat(11,"claw golem")
+ combat(21,"claw golem")
+ combat(20,"invoke 2 at Tester")
+ combat(11,"invoke 2 at Tester")
  combat(10,"invoke 2 at Tester")
  reset()
  send("forget 2")

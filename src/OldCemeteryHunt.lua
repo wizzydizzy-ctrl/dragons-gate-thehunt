@@ -36,7 +36,7 @@
 -- Skip collared pets and any target whose command keyword could select a pet.
 -- With healup on, recover above 85% HP in a clear room.
 -- TheHunt recovers below 20 fatigue in a clear room or below 5 during combat.
--- Dragons use Vigor at 10 fatigue or less during combat, then let it pulse.
+-- Dragons use Vigor at 20 fatigue or less during combat, then let it pulse.
 -- Heart Clerics sit and use Lay Hands at 50 HP or less and resume above 80%.
 -- Fighters use First Aid during clear-room recovery.
 -- Strip corpses and collect ground loot before combat, recovery or movement.
@@ -143,7 +143,7 @@ local settings = {
     fightWhileRecoveringAbove = 0.50,
     clearRoomFatigue = 20,
     combatFatigue = 5,
-    dragonCombatVigorFatigue = 10,
+    dragonCombatVigorFatigue = 20,
     restoreStyleAbove = 0.90,
     spellRetry = 12,      -- Minimum seconds between attempts of the same spell
     reserveWeaves = 10,
