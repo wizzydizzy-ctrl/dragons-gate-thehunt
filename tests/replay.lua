@@ -696,10 +696,7 @@ elseif arg[3]=="spiderbags" then
  nextCommand("open sack");line("You open the closed sack.")
  nextCommand("get coin from sack");line("You remove 85 silver coins from your open sack.")
  nextCommand("look in pouch");line("Inside the open flowery lionskin pouch you see a smooth white sharpening stone.")
- for _,name in ipairs({"crude gold box","delicate silver box","bronze coffer","titanium coffer"}) do
-  nextCommand("put "..name:match("%S+$").." in pouch")
-  line("You place the closed "..name.." within your open flowery lionskin pouch.")
- end
+ -- Locked or closed hard containers must never become soft-bag contents.
  nextCommand("put ork in pouch");line("Sorry, but that cannot hold anything else.")
  nextCommand("put pouch in sack")
  line("You place the open flowery lionskin pouch within your open sack.")
@@ -709,6 +706,7 @@ elseif arg[3]=="spiderbags" then
   line("You place the "..pair[2].." within your open sack.")
  end
  assert(engine.lairLoot.itemCount==4 and #engine.lairLoot.pending==0)
+ assert(not table.concat(sent,","):match("put box") and not table.concat(sent,","):match("put coffer"))
  assert(not table.concat(sent,","):find("backpack"))
 elseif arg[3]=="recoveryroom" then
  snapshot.stale=true
@@ -974,7 +972,7 @@ elseif arg[3]=="packing" then
  engine.lootInventoryCount=7
  local p=engine.lairPacking()
  p.inventory={{bag="reed basket",name="reed basket",keyword="basket",state="open",carried=true,quantity=1}}
- p.active="reed basket";p.scanned=true;p.itemCount=0
+ p.active="reed basket";p.scanned=true;p.itemCount=0;p.bagCounts={["reed basket"]=0}
  engine.collectDrops=true
  line("[Spiraling Tunnel]");line("A "..mace.." is here.");line(mob);line("Obvious exits: north* south*.");line(">")
  nextCommand("get flanged")
@@ -1086,6 +1084,74 @@ elseif arg[3]=="limits" then
  expected("skill",2)
  noSend(9)
  assert(not engine.running)
+elseif arg[3]=="softfirst" or arg[3]=="oversized" or arg[3]=="squeeze" or arg[3]=="nesttimeout" or arg[3]=="trychest" then
+ snapshot.stale=true
+ start("brawl")
+ entry.run("loot on")
+ local chest, first, second = "large gilded steelwood chest", "small striped canvas pouch", "small cheap leather pouch"
+ local mace="steelwood handled iron flanged mace"
+ local crowded=arg[3]=="squeeze" or arg[3]=="nesttimeout"
+ local function inventory()
+  nextCommand("inventory")
+  line("Items equipped:")
+  line("A copper armor [33.0 lbs] (body armor)")
+  line("A grey sash of Unknown [0.2 lbs] (on belt)")
+  line("Items carried:")
+  line("An open large leather backpack [17.8 lbs]")
+  line("An open "..chest.." [22.2 lbs]")
+  line("An open "..first.." [1.2 lb]")
+  if arg[3]~="oversized" then line("An open "..second.." [3.5 lbs]") end
+  if crowded then line("16 copper coins [0.1 lbs]")
+  else line("A "..mace.." [2.5 lbs]") end
+  line("Your inventory totals 79.8 lbs.");line(">")
+ end
+ nextCommand("look");view();inventory()
+ local p=engine.lairLoot
+ local function seeChest()
+  nextCommand("look in chest")
+  line("Inside the open "..chest.." you see a "..mace..", a "..mace..", a steelwood handled iron")
+  line("flanged mace, an open large filthy buckskin sack, and a closed canvas sack.")
+ end
+ assert(not engine.nestAllowed(chest,first) and not engine.nestAllowed(chest,"filthy silver chest"))
+ assert(not engine.nestAllowed("large leather bag",second) and not engine.nestAllowed("open large leather backpack",chest))
+ assert(engine.nestAllowed(first,chest))
+ if crowded then seeChest() end
+ nextCommand("look in pouch");line("Inside the open "..first.." you see a cold cherry tart.")
+ if crowded then
+  nextCommand("look in 2 pouch");line("Inside the open "..second.." you see a closed raccoonskin pack.")
+  nextCommand("put pouch in 2 pouch")
+  if arg[3]=="nesttimeout" then
+   expected("look",14)
+   assert(engine.running and p.rejectedNests[first][second] and not p.inventory and not engine.containerWork)
+   view();inventory()
+   seeChest()
+   nextCommand("look in pouch");line("Inside the open "..first.." you see a cold cherry tart.")
+   nextCommand("look in 2 pouch");line("Inside the open "..second.." you see a closed raccoonskin pack.")
+  else line("It's too small to hold something that large!");line(">") end
+  nextCommand("put pouch in chest");line("You place the open "..first.." within your open "..chest..".")
+  assert(engine.lootInventoryCount==21)
+  nextCommand("put pouch in chest");line("You place the open "..second.." within your open "..chest..".")
+  assert(engine.lootInventoryCount==20 and p.bagCounts[chest]==7)
+ elseif arg[3]=="softfirst" then
+  nextCommand("put flanged in pouch");line("You place the "..mace.." within your open "..first..".")
+  assert(p.bagCounts[first]==2 and #p.pending==0 and not engine.planPacking(p))
+ elseif arg[3]=="oversized" then
+  nextCommand("put flanged in pouch");line("It's too small to hold something that large!")
+  assert(not p.retired[first] and p.rejectedNests[mace][first])
+  seeChest()
+  nextCommand("put flanged in chest");line("You place the "..mace.." within your open "..chest..".")
+  assert(p.bagCounts[chest]==6 and #p.pending==0)
+ else
+  nextCommand("put flanged in pouch");line("Sorry, but that cannot hold anything else.")
+  nextCommand("put pouch in 2 pouch");line("It's too small to hold something that large!")
+  nextCommand("put pouch in chest");line("You place the open "..first.." within your open "..chest..".")
+  nextCommand("look in pouch");line("Inside the open "..second.." you see a closed raccoonskin pack.")
+  nextCommand("put flanged in pouch");line("You place the "..mace.." within your open "..second..".")
+  assert(p.bagCounts[second]==2 and #p.pending==0)
+ end
+ assert(engine.running and not engine.containerWork and not engine.retrying.container)
+ assert(not table.concat(sent,","):match("put chest") and not table.concat(sent,","):match("backpack"))
+ view(mob);nextCommand("punch golem")
 elseif arg[3]=="nest" or arg[3]=="biggerbag" then
  start("brawl")
  entry.run("loot on")
