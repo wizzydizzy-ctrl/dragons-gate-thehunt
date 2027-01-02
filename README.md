@@ -79,9 +79,9 @@ This setting affects your own runic Vigor. It leaves attack spells, group suppor
 
 ## Checking a hunt
 
-- `thehunt status` shows settings and current activity. The short form `thehunt stat` still works.
+- `thehunt status` shows settings and current activity. The short form `thehunt stat` still works. During a hunt with item pickup enabled, **Loot slots used** shows the equipped and carried count after an inventory check. At 23/24 you can pick up one more item. At 24/24 TheHunt makes space before grabbing another item, keeping slot 25 free for swapping gear.
 - `thehunt debug` shows the target, last command, what the script is waiting for, time remaining when known, pending loot, and the most recent recovery attempt.
-- If an inventory report is incomplete, TheHunt retries the loot check once. A second failure pauses item pickup and packing for this hunt. Combat, stripping and coin pickup keep their own settings. Check `inventory` and use `thehunt items on` to retry. A carried-only report works when both weapon and shield are unready and the listed weights add up to the total.
+- If an inventory report is incomplete, TheHunt retries the loot check once. A second failure pauses item pickup and packing for this hunt. Combat, stripping and coin pickup keep their own settings. Check `inventory` and use `thehunt items on` to retry. When you only have equipped gear, TheHunt accepts the report without an `Items carried` heading if every item has a worn slot and the game shows the coin summary and total weight. A carried-only report works when both weapon and shield are unready and the listed weights add up to the total.
 - `thehunt stats` shows the latest session, including after stopping. Starting a new hunt resets the totals. Kills count deaths seen in the room, so a teammate's kill can count. HP regained includes natural recovery. Skill uses come from decreases in the HUD's remaining uses at the same skill level.
 
 Estimated profit per hour uses the change in your coin balance plus the estimated resale value of retained pickups, divided by elapsed hours. If no balance is available, the estimate uses collected coins. Known items use half the catalog price. Unpriced items are counted separately. Actual sale prices and haggling can change the result.

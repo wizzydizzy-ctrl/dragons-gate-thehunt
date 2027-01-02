@@ -129,6 +129,80 @@ if arg[3]=="defaults" then
  reset()
  entry.run("start","thehunt")
  assert(not engine.walk and not engine.groupEnabled and not engine.scoutEnabled)
+elseif arg[3]=="equippedonly" or arg[3]=="equippedscan" or arg[3]=="lootlimit" or arg[3]=="badslots" then
+ local test=arg[3]
+ snapshot.stale=true
+ gmcp.Char.Status={name="Tester",class="Drake",race="Dragon"}
+ event("gmcp.Char.Status")
+ vitals.shield_readied=false
+ gmcp.Room.Info={name="Crystal Cavern",num=10657}
+ entry.run("group off","thehunt");entry.run("wset claws","thehunt")
+ entry.run("walk off","thehunt");entry.run("scout off","thehunt")
+ entry.run("start","thehunt")
+ local coffer="closed small shiny bronze coffer"
+ local function room(loot)
+  line("[Crystal Cavern]")
+  if loot then line("The miner does not acknowledge your presence at all.  A "..coffer.." is here.") end
+  line("This area is not illuminated.")
+  if test=="equippedonly" then line("You see the 1st amethyst crystalline spider corpse.") end
+  line("Obvious paths: north northeast east southeast south southwest west northwest.")
+  line(">")
+ end
+ local function report(count,broken)
+  line("Items equipped:")
+  line("  A leather vest [3.0 lbs] (body armor)")
+  line("  A closed leather backpack [5.0 lbs] (on back)")
+  line("  A blue cloak [1.0 lb] (over shoulders)")
+  line("  A gold ring [0.1 lbs] (on left hand)")
+  line("  An open small sheath [0.1 lbs] (on belt)")
+  if broken then line("A wooden torch [1.0 lb]") end
+  if count and count>0 then
+   line("Items carried:")
+   for i=1,count do line("  A silver ring [0.1 lbs]") end
+  end
+  line("You have 20 silver pieces and 2 gold pieces.")
+  line("You are carrying a total net worth of 220 silver.")
+  line(("Your inventory totals %.1f lbs."):format(9.4+(count or 0)/10));line(">")
+ end
+ if test=="equippedonly" then
+  room(false)
+  nextCommand("look at spider")
+  line("He looks like an average amethyst crystalline spider.")
+  line("He appears to be dead.");line("Fighting him alone would be an easy fight.")
+  line("He is also carrying the following item:");line("  A "..coffer);line(">")
+  nextCommand("strip spider")
+  line("You strip the amethyst crystalline spider's body.")
+  line("You find its "..coffer..".");line("[4 sec. delay]");line(">")
+  nextCommand("inventory");report()
+  assert(engine.lootInventoryCount==5 and not engine.inventoryRetry,"equipped-only count check failed")
+  nextCommand("get coffer");line("You pick up a "..coffer..".")
+  assert(engine.lootInventoryCount==6 and not engine.gearInventoryFull)
+ elseif test=="equippedscan" then
+  room(false);nextCommand("inventory");report()
+  assert(not engine.inventoryPaused and not engine.inventoryRetry and engine.lootInventoryCount==5,"equipped-only packing scan failed")
+  assert(#engine.lairLoot.pending==0 and #engine.lairLoot.inventory==5)
+  for _,item in ipairs(engine.lairLoot.inventory) do assert(not item.carried) end
+  entry.run("walk on","thehunt");entry.run("scout on","thehunt")
+  room(true);nextCommand("get coffer")
+ elseif test=="badslots" then
+  room(false);nextCommand("inventory");report(nil,true)
+  assert(engine.inventoryRetry and not engine.lootInventoryCount)
+  nextCommand("inventory");report(nil,true)
+  assert(engine.inventoryPaused and not engine.lootInventoryCount)
+ else
+  room(true);nextCommand("inventory");report(18)
+  assert(engine.lootInventoryCount==23 and not engine.gearInventoryFull)
+  nextCommand("get coffer");line("You pick up a "..coffer..".")
+  assert(engine.lootInventoryCount==24 and engine.gearInventoryFull)
+  entry.run("status","thehunt")
+  assert(table.concat(notices," "):find("24/24",1,true))
+  reset();entry.run("start","thehunt");room(true);nextCommand("inventory");report(19)
+  assert(engine.lootInventoryCount==24 and engine.gearInventoryFull)
+  for i=1,12 do noSend(0.25) end
+  line("You drop a silver ring.")
+  assert(engine.lootInventoryCount==23 and not engine.gearInventoryFull)
+  nextCommand("look");room(true);nextCommand("inventory");report(18);nextCommand("get coffer")
+ end
 elseif arg[3]=="carriedonly" or arg[3]:match("^inventory") then
  local test=arg[3]
  gmcp.Char.Status={name="Tester",class="Drake",race="Dragon"}

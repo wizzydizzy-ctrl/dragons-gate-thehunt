@@ -165,6 +165,7 @@ local settings = {
     actionReplyDelay = 0.12,
     lootReplyDelay = 0.25,
     lootQueueDelay = 1,
+    lootSlotLimit = 24, -- Equipped plus carried. Leave the last slot available for gear swaps.
     lootReplyTimeout = 12,
     targetRetryDelay = 3,
     rankReplyDelay = 0.10,
@@ -2880,14 +2881,38 @@ function hunt.lairPacking()
     return hunt.lairLoot
 end
 
--- Characters wearing nothing can receive just "Items carried:" and the total.
--- Only trust that shorter format when both hands and the weight agree. Never
--- infer a safe item ordinal from a missing section or an interrupted scan.
+function hunt.setLootCount(count)
+    hunt.lootInventoryCount = count
+    hunt.gearInventoryFull = count >= settings.lootSlotLimit
+end
+
+-- The game omits "Items carried:" when every item is worn. Require a real
+-- equipment slot on each row and a money summary before the final weight.
+-- Coins and pack contents can affect the weight without using extra slots.
+function hunt.observeEquippedReport(scan, line)
+    if line:match("^you have %d+ silver pieces? and %d+ gold pieces?%.$")
+        or line:match("^you are carrying a total net worth of %d+ silver%.$") then
+        scan.moneySummary = true
+    elseif line:find(" lb", 1, true) and line:find("[", 1, true) then
+        local _, slot = gearReplacement.inventoryItem(line)
+        if scan.moneySummary or not slot or not slot:match("^%b()$") then
+            scan.unverifiedSlot = true
+        else
+            scan.equippedRow = true
+        end
+    end
+end
+
 function hunt.validLootReport(scan, line, carried)
-    if not carried or scan.daggerInterleaved or scan.invalidReport then return false end
-    if scan.sawEquipped then return true end
-    local data = vitals()
+    if scan.daggerInterleaved or scan.invalidReport then return false end
     local total = tonumber(line:match("^your inventory totals ([%d.]+) lbs?%.$"))
+    if not carried then
+        return scan.sawEquipped and scan.equippedRow and scan.moneySummary and total ~= nil
+            and not scan.unverifiedSlot
+    end
+    if scan.sawEquipped then return true end
+    -- For a carried-only list, verify both hands and the reported weight.
+    local data = vitals()
     return data.weapon_readied == false and data.shield_readied == false
         and total and math.abs((scan.carriedWeight or 0) - total) < 0.001
 end
@@ -2915,7 +2940,7 @@ end
 function hunt.reconcileLairInventory(work)
     local packing = hunt.lairLoot
     if not work.inventoryComplete then return end
-    hunt.lootInventoryCount, hunt.gearInventoryFull = work.count, work.count >= 24
+    hunt.setLootCount(work.count)
     packing.inventory = work.packInventory
     if not packing.active or not hunt.lairBagSelector(packing.inventory,packing.active) then
         packing.active, packing.itemCount = nil, nil
@@ -3542,7 +3567,7 @@ function hunt.observeLootCapacity(line)
     else
         return
     end
-    hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
+    hunt.setLootCount(count)
 end
 
 local function observeLootSwap(line, now)
@@ -3568,13 +3593,14 @@ local function observeLootSwap(line, now)
             if section == "equipped" then swap.sawEquipped = true end
             return
         end
+        if swap.section == "equipped" then hunt.observeEquippedReport(swap, lower) end
         if lower:match("^your inventory totals ") then
             if not hunt.validLootReport(swap, lower, swap.section == "carried") then
                 return hunt.incompleteLootReport(now)
             end
             hunt.retrying.inventory, hunt.inventoryRetry = nil, nil
             local count = swap.count or 0
-            hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
+            hunt.setLootCount(count)
             if swap.yardInventory then
                 hunt.weaponPractice = hunt.weaponPractice or { skills = {} }
                 hunt.weaponPractice.inventory = swap.yardInventory
@@ -3678,6 +3704,7 @@ local function observeContainerWork(line, prompt)
         elseif not work.reading and lowered:match("%[[%d.]+%s+lbs?%]") then
             work.invalidReport = true
         elseif work.reading then
+            if not work.readingCarried then hunt.observeEquippedReport(work, lowered) end
             local item, weight = lowered:match("^(.-)%s+%[([%d%.]+)%s+lbs?%]")
             if item then
                 local itemName = groundLootName(item)
@@ -4629,7 +4656,7 @@ do
                     return hunt.stop("Could not identify the readied shield before switching to claws.")
                 end
                 local count = pending.count or 0
-                hunt.lootInventoryCount, hunt.gearInventoryFull = count, count >= 24
+                hunt.setLootCount(count)
                 yardFinish(work)
             elseif pending.section then
                 local item, slot = gearReplacement.inventoryItem(lower)
@@ -5445,7 +5472,7 @@ local function onOutput(line)
     hunt.observeInspectBody(line, prompt)
     if hunt.observeChaseInspect(line, prompt) then return end
     if not hunt.grindTurning then
-        if wasAtReserve and hunt.lootInventoryCount and hunt.lootInventoryCount < 24 then
+        if wasAtReserve and hunt.lootInventoryCount and hunt.lootInventoryCount < settings.lootSlotLimit then
             local dropped = line:match("^You drop (.+)%.$")
             if dropped == "your bandages and have to start again" then dropped = nil end
             if dropped or line:match("^You place .+ within .+%.$") or line:match("^You give .+ to .+%.$")
@@ -5871,7 +5898,7 @@ local function stripCorpse()
 end
 
 function hunt.deferPacking()
-    if hunt.gearInventoryFull or (hunt.lootInventoryCount or 0) >= 24 then return false end
+    if hunt.gearInventoryFull or (hunt.lootInventoryCount or 0) >= settings.lootSlotLimit then return false end
     return (hunt.target and not hunt.roomClear)
         or (hunt.crystalCavern(hunt.roomTitle, hunt.room) and next(hunt.loot) ~= nil)
 end
@@ -5953,6 +5980,7 @@ local function lootOrkContainer(now, beforeLook)
     if stage == "get" then command = "get " .. work.groundSelector
     elseif stage == "inventory" then
         work.carriedWeight, work.invalidReport = nil, nil
+        work.moneySummary, work.unverifiedSlot, work.equippedRow = nil, nil, nil
         if work.nest then
             work.ordinals, work.matches, work.previousMatches = {}, 0, 0
             work.previousSelector, work.reading = nil, nil
@@ -6047,7 +6075,7 @@ function hunt.queueStripPickup(now, data)
         return found
     end
     local space = hunt.itemLootActive() and not hunt.gearInventoryFull
-        and hunt.lootInventoryCount and hunt.lootInventoryCount < 24
+        and hunt.lootInventoryCount and hunt.lootInventoryCount < settings.lootSlotLimit
     local fresh, drop = hunt.freshOrkDrops, hunt.orkContainers[1]
     if space and fresh and fresh.confirmed and not fresh.checked and drop and drop.fromStrip
         and not fresh.onGround[drop.keyword] and not hunt.ignoredContainerKeywords[drop.keyword]
@@ -6149,24 +6177,25 @@ function hunt.observeBackpacks(line)
     local api = s.api
     if s.phase=="inventory" then
         if lower=="items equipped:" or lower=="items carried:" then
-            if s.carried or (s.equipped and lower=="items equipped:") then
+            if s.carried or (s.sawEquipped and lower=="items equipped:") then
                 return hunt.pauseBackpacks("Overlapping inventory reports.")
             end
             s.carried = lower=="items carried:"
-            s.equipped = s.equipped or not s.carried
+            s.sawEquipped = s.sawEquipped or not s.carried
         elseif lower:match("^your inventory totals ") then
-            if not hunt.validLootReport({sawEquipped=s.equipped,carriedWeight=s.weight},lower,s.carried) then
+            if not hunt.validLootReport(s,lower,s.carried) then
                 return hunt.pauseBackpacks("Incomplete starting inventory.")
             end
             s.todo, s.deadline, s.phase = api.list(s.rows), nil, "next"
-        elseif s.equipped or s.carried then
+        elseif s.sawEquipped or s.carried then
+            if not s.carried then hunt.observeEquippedReport(s, lower) end
             local label,weight = lower:match("^(.-)%s+%[([%d%.]+)%s+lbs?%]")
             if label and tonumber(weight) then
                 local name = api.clean(label)
                 s.initial[name] = true
                 s.rows[#s.rows+1] = {name=name, carried=s.carried, state=select(3,containerInfo(label)),
                     quantity=tonumber(label:match("^(%d+)%s+")) or 1}
-                if s.carried then s.weight = (s.weight or 0) + tonumber(weight) end
+                if s.carried then s.carriedWeight = (s.carriedWeight or 0) + tonumber(weight) end
             elseif lower:find("lb",1,true) then return hunt.pauseBackpacks("Unreadable starting inventory.") end
         end
     elseif s.phase=="inspect" then
@@ -6337,7 +6366,7 @@ local function tryLootSwap(now, target)
             end
         end
     end
-    local needed = (swap.count or #swap.items) - 23
+    local needed = (swap.count or #swap.items) + 1 - settings.lootSlotLimit
     if needed <= 0 then hunt.lootSwap = nil; return false end
     if #candidates < needed then
         hunt.lootSwap = nil
@@ -8748,6 +8777,11 @@ local function showStatusBox(grindCommand)
         rows[#rows + 1] = { "Max living monsters", hunt.monLimit }
         rows[#rows + 1] = { "Coin pickup", hunt.coinsEnabled }
         rows[#rows + 1] = { "Item pickup", active and hunt.inventoryPaused and "Paused (inventory)" or hunt.itemsEnabled }
+        if active and hunt.itemsEnabled then
+            local count = hunt.lootInventoryCount
+            rows[#rows + 1] = { "Loot slots used", count and ("%d/%d"):format(count, settings.lootSlotLimit)
+                or "Awaiting inventory", hunt.gearInventoryFull and "yellow" or nil }
+        end
         rows[#rows + 1] = { "Break empty loot bags", hunt.breakBagsEnabled }
         local packStatus = hunt.backpackEnabled == true
         if packStatus and (not hunt.itemLootActive() or hunt.breakBagsEnabled or active and not hunt.packSession) then
