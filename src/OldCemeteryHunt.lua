@@ -6313,8 +6313,10 @@ function hunt.observeBackpacks(line)
         local lost = lower:match("^you place (.-) within ") or lower:match("^you drop (.+)%.$")
             or lower:match("^you throw (.-) which ") or lower:match("^you ready (.+)%.$")
         if lost then s.picked[api.clean(lost)] = nil end
-        local removed = lower:match("^you remove (.-) from your .-backpack%.$")
-        if removed then s.initial[api.clean(removed)] = true end
+        local removed, outer = lower:match("^you remove (.-) from your (.+)%.$")
+        if removed and (api.keyword and api.keyword(outer) or outer:match("backpack$")) then
+            s.initial[api.clean(removed)] = true
+        end
     end
 end
 
@@ -9141,7 +9143,7 @@ local ok, err = pcall(function()
         if stance then stance.observe(trimmed) end
         observeRighteousGlobe(trimmed)
         if observeRunes(trimmed) and hunt.running then releaseActionDelay() end
-        if not hunt.grindTurning and trimmed:match("^You remove .- from your .-backpack%.$") then
+        if not hunt.grindTurning and trimmed:match("^You remove .- from your .+%.$") then
             local api = DGCore and DGCore.modules and DGCore.modules.huntPacks
             local selling = DGItemTools and DGItemTools.activeMode and DGItemTools.activeMode()=="sellhunt"
             if api and not selling then
