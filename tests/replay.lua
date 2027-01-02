@@ -129,7 +129,9 @@ if arg[3]=="defaults" then
  reset()
  entry.run("start","thehunt")
  assert(not engine.walk and not engine.groupEnabled and not engine.scoutEnabled)
-elseif arg[3]=="equippedonly" or arg[3]=="equippedscan" or arg[3]=="lootlimit" or arg[3]=="badslots" then
+elseif arg[3]=="equippedonly" or arg[3]=="equippedscan" or arg[3]=="lootlimit" or arg[3]=="badslots"
+ or arg[3]=="slotrefresh" or arg[3]=="slotrefusal" or arg[3]=="slotscan" or arg[3]=="slottransfer"
+ or arg[3]=="slotloose" or arg[3]=="slotfull" then
  local test=arg[3]
  snapshot.stale=true
  gmcp.Char.Status={name="Tester",class="Drake",race="Dragon"}
@@ -164,7 +166,88 @@ elseif arg[3]=="equippedonly" or arg[3]=="equippedscan" or arg[3]=="lootlimit" o
   line("You are carrying a total net worth of 220 silver.")
   line(("Your inventory totals %.1f lbs."):format(9.4+(count or 0)/10));line(">")
  end
- if test=="equippedonly" then
+ local function carriedSix()
+  line("Items equipped:")
+  line("A green mantis carapace [22.5 lbs] (body armor)")
+  line("A closed large leather backpack [17.5 lbs] (on back)")
+  line("A blue cloak of mist [4.0 lbs] (over shoulders)")
+  line("A twinkling diamond ring of bondmates [0.1 lbs] (on left hand)")
+  line("An open small hardened leather sheath [0.1 lbs] (on belt)")
+  line("Items carried:")
+  line("A small canteen [1.5 lb]")
+  line("A fresh baked apple pie [0.2 lbs]")
+  line("A fresh baked apple pie [0.2 lbs]")
+  line("A small canteen [1.5 lb]")
+  line("A large glistening black sac of ichor [0.2 lbs]")
+  line("A cold cherry tart [0.2 lbs]")
+  line("You have 20 silver pieces and 2 gold pieces.")
+  line("Your inventory totals 48.2 lbs.");line(">")
+ end
+ if test=="slotrefresh" then
+  room(true);nextCommand("inventory");report(19)
+  assert(engine.gearInventoryFull)
+  line("Items carried:");line("A silver ring [0.1 lbs]");line("Your inventory totals 12.0 lbs.")
+  assert(engine.gearInventoryFull and not engine.inventoryRetry)
+  send("inv");carriedSix()
+  assert(engine.lootInventoryCount==11 and not engine.gearInventoryFull,"inv did not correct stale 24/24")
+  entry.run("status","thehunt")
+  assert(table.concat(notices):find("11/24",1,true))
+  nextCommand("get coffer")
+ elseif test=="slotloose" then
+  room(false);nextCommand("inventory");report(16)
+  view("A mining pick is here.");nextCommand("get mining")
+  line("No room in your inventory for that object!");line(">")
+  nextCommand("inventory");report(16)
+  assert(not engine.gearInventoryFull and not engine.lootSwap)
+  nextCommand("look");view("A mining pick is here.");nextCommand("get mining")
+  line("You pick up a mining pick.")
+  assert(engine.lootInventoryCount==22 and not engine.refusedPickups["mining pick"])
+  assert(not engine.lootMisses["mining pick"])
+ elseif test=="slotfull" then
+  room(false);nextCommand("inventory");report(18)
+  room(true);nextCommand("get coffer")
+  line("No room in your inventory for that object!");line(">")
+  nextCommand("inventory");report(19)
+  nextCommand("look");room(true)
+  assert(engine.gearInventoryFull and engine.lootInventoryCount==24)
+  for i=1,40 do noSend(1) end
+  line("You place the silver ring within your open faded calfhide bag.")
+  assert(not engine.gearInventoryFull and engine.lootInventoryCount==23)
+  nextCommand("look");room(true);nextCommand("get coffer")
+ elseif test=="slotrefusal" then
+  room(true);nextCommand("inventory");report(16)
+  nextCommand("get coffer");line("No room in your inventory for that object!");line(">")
+  assert(not engine.gearInventoryFull,"one refusal incorrectly marked inventory full")
+  nextCommand("inventory");carriedSix()
+  assert(engine.lootInventoryCount==11 and not engine.gearInventoryFull)
+  nextCommand("look");room(true);nextCommand("get coffer")
+  line("No room in your inventory for that object!");line(">")
+  view("A "..coffer.." and a closed reed basket are here.")
+  nextCommand("get basket")
+  assert(engine.running and not engine.gearInventoryFull)
+  for _,cmd in ipairs(sent) do assert(not cmd:match("^drop ")) end
+ elseif test=="slotscan" then
+  room(false);nextCommand("inventory");report(18)
+  room(true);nextCommand("get coffer");line("You pick up a "..coffer..".")
+  assert(engine.gearInventoryFull)
+  nextCommand("inventory")
+  line("Items equipped:");line("A leather vest [3.0 lbs] (body armor)")
+  line("Items carried:");line("A "..coffer.." [4.0 lbs]")
+  line("Your inventory totals 7.0 lbs.");line(">")
+  assert(engine.lootInventoryCount==2 and not engine.gearInventoryFull,"bag scan did not update slots")
+  nextCommand("open coffer")
+ elseif test=="slottransfer" then
+  room(false);nextCommand("inventory");carriedSix()
+  assert(engine.lootInventoryCount==11)
+  line("You place the open dusty pouch within your open large shiny titanium chest.")
+  assert(engine.lootInventoryCount==10,"nest did not free a slot")
+  line("You remove 24 silver coins from your open large shiny titanium chest.")
+  line("You pick up 1 gold coin.")
+  line("Sorry, but that cannot hold anything else.")
+  assert(engine.lootInventoryCount==10)
+  line("You remove the open dusty pouch from your open large shiny titanium chest.")
+  assert(engine.lootInventoryCount==11)
+ elseif test=="equippedonly" then
   room(false)
   nextCommand("look at spider")
   line("He looks like an average amethyst crystalline spider.")
@@ -1868,8 +1951,10 @@ elseif arg[3]=="backpacks" then
   nextCommand("put mining in backpack")
   assert(not api.load("Tester"):pending())
   line("Sorry, but that cannot hold anything else.")
+  assert(not engine.gearInventoryFull and engine.lootInventoryCount==5)
   nextCommand("put mining in 2 backpack")
   line("You place the mining pick within your open large leather backpack.")
+  assert(not engine.gearInventoryFull and engine.lootInventoryCount==4)
   assert(api.load("Tester"):pending() and not api.load("Other"):pending())
   reset()
   begin(true)

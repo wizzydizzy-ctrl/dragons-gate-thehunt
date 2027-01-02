@@ -136,6 +136,8 @@ TheHunt skips collared pets, ambiguous pet targets and Mercenary instructors. It
 
 Check `thehunt status` for **Loot slots used**. Five equipped items and no loose items count as 5/24. TheHunt can collect 19 more items before it needs to make space. The last inventory slot stays free for gear changes.
 
+If the count looks high, type `inv`, wait for the total weight line, then type `thehunt status`. Five equipped items plus six carried items should show **11/24**. A bag takes one slot, regardless of how many things are inside it. Loose food and drinks count toward the limit even though TheHunt skips them on the ground.
+
 **Before enabling items**, put valuables you want to keep in your backpack. Item pickup can pack loose carried items into loot containers and swap cheaper carried loot for more valuable finds to keep a slot free. It protects equipped gear and backpacks. With bag breaking off it can nest full containers in other containers. For equipment replacement, keep an intact spare shield or armor in inventory or an accessible backpack, with room to swap.
 
 ### Hunting with others
