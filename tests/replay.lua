@@ -1917,7 +1917,7 @@ elseif arg[3]=="backpacks" then
  entry.run("bac on","thehunt")
  assert(engine.backpackEnabled,table.concat(notices," "))
  local api=DGCore and DGCore.modules.huntPacks
- if api then
+ if api and api.load("Tester").beginRun then
   local bag="large leather backpack"
   local function inventory(extra)
    line("Items equipped:")
@@ -1979,6 +1979,20 @@ elseif arg[3]=="backpacks" then
   stop()
   line("You remove the mining pick from your open large leather backpack.")
   assert(not api.load("Tester"):pending())
+  reset()
+  entry.run("start","thehunt")
+  view("You see the 1st silver golem.")
+  entry.run("backpack on","thehunt")
+  nextCommand("inventory")
+  inventory()
+  nextCommand("look in backpack")
+  line("Inside the open large leather backpack you see a short iron rapier.")
+  nextCommand("look in 2 backpack")
+  line("There is nothing inside that.")
+  step(1)
+  assert(engine.packSession.phase=="ready" and engine.packSession.checked==2)
+  assert(api.load("Tester"):personal()["short iron mace"])
+  stop()
   gmcp.Char.Status.name="Other"
   entry.run("status")
   assert(not engine.backpackEnabled)

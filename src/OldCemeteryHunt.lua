@@ -6201,11 +6201,10 @@ function hunt.beginBackpacks()
     if not hunt.backpackEnabled or hunt.grindTurning then return end
     local api = DGCore and DGCore.modules and DGCore.modules.huntPacks
     local book = api and api.load(hunt.character)
-    if not book then
-        return message(api and "Cannot read backpack history. Leaving backpacks alone."
-            or "Backpack storage needs DGCore. Run dgcore update.")
+    if not book or not book.beginRun or not book:beginCheck() then
+        return message("Cannot save backpack history. Check DGCore and run dgcore update.")
     end
-    hunt.packSession = {api=api, book=book, initial={}, picked={}, ready={}, copies={}, tried={}, rows={}, phase="start"}
+    hunt.packSession = {api=api, book=book, initial={}, picked={}, bags={}, checked=0, tried={}, rows={}, phase="start"}
 end
 
 function hunt.pauseBackpacks(reason)
@@ -6235,23 +6234,23 @@ function hunt.backpackStep(now)
     end
     if hunt.containerWork or hunt.pickupRequest or hunt.lootSwap or hunt.postureReply or hunt.treatReply
         or hunt.stripReply or hunt.scoutScan or hunt.lookDeadline or hunt.lowHealthRetreat
-        or hunt.heartRecovery or (hunt.target and not hunt.roomClear) then return false end
+        or hunt.heartRecovery then return false end
     local refresh = DGHUD and DGHUD.controller and DGHUD.controller.quiet_refresh
-    if type(refresh)=="table" and (refresh.active or (refresh.pack and refresh.pack.request)) then return false end
+    if type(refresh)=="table" and (refresh.active or (refresh.pack and refresh.pack.request)) then
+        s.waitSince = s.waitSince or now
+        if now-s.waitSince >= 8 then hunt.pauseBackpacks("Backpack check delayed by HUD."); return false end
+        return true
+    end
+    s.waitSince = nil
     if s.phase=="start" then return hunt.packRequest(s,"inventory","inventory") end
     local job = table.remove(s.todo,1)
     if job then return hunt.packRequest(s,"look in "..job.selector,"inspect",job) end
-    if not next(s.ready) then
-        hunt.pauseBackpacks("No usable open carried backpack found.")
+    s.book = s.api.load(hunt.character)
+    if not s.book or not s.book:beginRun(s.rows,s.bags) then
+        hunt.pauseBackpacks("Check all backpacks are open and carried, then restart.")
     else
-        for bag,items in pairs(s.ready) do
-            if not s.book:snapshot(bag,items,s.copies[bag]) then
-                hunt.pauseBackpacks("Cannot save the starting backpack.")
-                return false
-            end
-        end
         s.phase = "ready"
-        message("Saved starting backpack contents for "..hunt.character..".")
+        message("Saved "..s.checked.." starting backpacks and inventory for "..hunt.character..".")
     end
     return false
 end
@@ -6272,6 +6271,7 @@ function hunt.observeBackpacks(line)
                 return hunt.pauseBackpacks("Incomplete starting inventory.")
             end
             s.todo, s.deadline, s.phase = api.list(s.rows), nil, "next"
+            s.total = #s.todo
         elseif s.sawEquipped or s.carried then
             if not s.carried then hunt.observeEquippedReport(s, lower) end
             local label,weight = lower:match("^(.-)%s+%[([%d%.]+)%s+lbs?%]")
@@ -6287,8 +6287,9 @@ function hunt.observeBackpacks(line)
         local contents = api.contents(s.job,line)
         if contents~=nil then
             if not contents then return hunt.pauseBackpacks("Could not verify the starting backpack.") end
-            s.copies[s.job.name] = s.job.copies
-            api.merge(s.ready,s.job,contents)
+            s.job.items = contents
+            s.bags[s.job.selector] = s.job
+            s.checked = s.checked+1
             s.job, s.deadline, s.phase = nil, nil, "next"
         end
     elseif s.phase=="put" then
@@ -6298,6 +6299,7 @@ function hunt.observeBackpacks(line)
             or lower:match("^it's too small") or lower:match("^it's closed") or lower:match("^that's too large")
             or lower:match("^that won't fit") or lower:match("^you have no ") then
             if ok then
+                s.bags[s.job.selector].items[s.job.item] = 1
                 s.picked[s.job.item] = nil
                 if hunt.lairLoot then
                     local p = hunt.lairLoot
@@ -6328,7 +6330,8 @@ end
 function hunt.packEligible(name)
     if not hunt.backpackEnabled or hunt.grindTurning then return true end
     local s = hunt.packSession
-    if not s then return true end
+    if not s then return false end
+    name = s.api.clean(name)
     if s.phase~="ready" or s.initial[name] or not s.picked[name] then return false end
     for _,bag in pairs(s.book.data) do
         if bag.base[name] or bag.loot[name] then return false end
@@ -6358,7 +6361,8 @@ function hunt.storeBackpack(p)
             if selector then
                 for _,dest in ipairs(list) do
                     local key = dest.selector.."/"..name
-                    if s.ready[dest.name] and s.copies[dest.name]==dest.copies
+                    local bag = s.bags[dest.selector]
+                    if bag and bag.name==dest.name and bag.copies==dest.copies
                         and not s.tried[key] and s.book:canStore(dest.name,name) then
                         s.tried[key],dest.item = true,name
                         return hunt.packRequest(s,"put "..selector.." in "..dest.selector,"put",dest)
@@ -6432,7 +6436,7 @@ local function tryLootSwap(now, target)
     for _, candidate in ipairs(swap.items) do
         local name = candidate.name
         local value = lootValues[name]
-        if candidate.carried and not protectedDrop(name, value) and value.cost < target.cost then
+        if candidate.carried and hunt.packEligible(name) and not protectedDrop(name, value) and value.cost < target.cost then
             local bestWord
             for word in name:gmatch("[a-z][a-z0-9'-]*") do
                 if #word >= 2 and not excludedLootWords[word] and (not bestWord or #word > #bestWord) then
@@ -8885,6 +8889,10 @@ local function showStatusBox(grindCommand)
             packStatus = "Paused"
         end
         rows[#rows + 1] = { "Backpack storage", packStatus }
+        local bags = hunt.packSession
+        if bags and bags.total then
+            rows[#rows + 1] = { "Backpack check", bags.checked.."/"..bags.total.." checked" }
+        end
         rows[#rows + 1] = { "Corpse stripping", hunt.stripEnabled }
         rows[#rows + 1] = { "Heal up to 85%", hunt.healUpEnabled }
         local enabled, slot = hunt.vigorPreference(name)

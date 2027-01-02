@@ -52,7 +52,7 @@ thehunt rollback
 
 ## Optional backpack storage
 
-Backpack storage starts **off** and is saved separately for each character. Run `dgcore update` first. Open all the backpacks you want to use. Keep item pickup on and bag breaking off.
+Backpack storage starts **off** and is saved separately for each character. Run `dgcore update` first and wait for completion. Use Core 0.1.8 and Item Tools 1.1.44 or newer. Open and carry every backpack. Keep item pickup on and bag breaking off.
 
 ```text
 thehunt items on
@@ -63,7 +63,9 @@ thehunt start
 
 TheHunt checks inventory and looks in each open carried backpack before packing. It uses ordinary loot bags first, then tries spare backpack space for eligible hunt pickups and loot containers. It tries another open backpack if a deposit fails for size or weight. It leaves items that do not fit in inventory. Starting gear, duplicate descriptions and unconfirmed deposits are excluded from the sale record. Backpacks with the same name are checked together.
 
-`thehunt backpack` toggles storage. `thehunt backpack off` stops new deposits. Confirmed loot stays recorded when you stop, restart or disable storage. `thehunt status` shows the switch. If storage pauses, check that your backpacks are open and restart the hunt. The record stays in your local profile.
+`thehunt backpack` toggles storage. When stopped, enabling it schedules a scan for the next start. While hunting, enabling it starts the scan at the next safe opportunity. `thehunt status` shows the number checked, such as `5/5 checked`. Gear already carried, equipped or in a backpack stays protected from automatic swaps and SellHunt. A partial scan blocks SellHunt. Open and carry every backpack, then restart with storage on to retry.
+
+`thehunt backpack off` stops new deposits. Confirmed deposits survive stops, restarts and disabling storage. The record stays in your local profile.
 
 At the shop, stop hunting and use `sellhunt preview` to check what can be retrieved. Use `sellhunt start` to sell. Only recorded backpack deposits are eligible for withdrawal. Keep personal items out of loot containers and avoid swapping identical items between sessions. The game identifies them by description.
 
