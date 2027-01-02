@@ -3005,6 +3005,7 @@ function hunt.lairPackSelector(inventory, item)
             and not excludedLootWords[word] and not misses[word]
             and not (catalog.containerMisses and catalog.containerMisses[word]) then words[#words + 1] = word end
     end
+    for _, word in ipairs(catalog.pack or {}) do add(word) end
     add(packing.words and packing.words[name])
     add(hunt.lairPackWords[name])
     -- A successful pickup is stronger evidence than the final word of the description.
@@ -3020,7 +3021,9 @@ function hunt.lairPackSelector(inventory, item)
         local ordinal, safe = 1, true
         local carried
         for _, row in ipairs(inventory) do
-            if row.name == name or maySelectLoot(row.name, word) then
+            local exceptions = catalog.packPrefixExceptions and catalog.packPrefixExceptions[word]
+            local knownOverlap = not row.carried and exceptions and exceptions[row.name] == true
+            if row.name == name or (not knownOverlap and maySelectLoot(row.name, word)) then
                 if row.carried and row.name == name then
                     carried = carried or row
                 elseif not row.carried and (" " .. row.name .. " "):find(" " .. word .. " ", 1, true) then
